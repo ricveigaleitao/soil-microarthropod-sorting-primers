@@ -1,0 +1,3387 @@
+---
+title: "Mesofauna method comparisons: integrated analysis"
+date: "`r format(Sys.Date(), '%Y-%m-%d')`"
+output:
+  html_document:
+    toc: true
+    toc_depth: 3
+    number_sections: true
+    theme: flatly
+---
+# Global setup
+
+```{r global-setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.width = 9,
+  fig.height = 5.5,
+  fig.path = "figures/"
+)
+
+required_packages <- c(
+  "tidyverse", "vegan", "emmeans", "glmmTMB", "DHARMa",
+  "performance", "lme4", "lmerTest", "iNEXT", "readxl",
+  "knitr", "ggVennDiagram", "ComplexUpset", "scales", "patchwork"
+)
+
+missing_packages <- required_packages[
+  !vapply(required_packages, requireNamespace, logical(1), quietly = TRUE)
+]
+
+if (length(missing_packages)) {
+  stop(
+    "Install the missing packages: ",
+    paste(missing_packages, collapse = ", "),
+    call. = FALSE
+  )
+}
+
+library(tidyverse)
+library(vegan)
+library(emmeans)
+library(glmmTMB)
+library(DHARMa)
+library(performance)
+library(lme4)
+library(lmerTest)
+library(iNEXT)
+library(readxl)
+library(patchwork)
+
+# Shared folder for the four components of the main 2-row manuscript figure
+# (row A: Glycerol vs Classic sorting; row B: primer comparison).
+# Each exported panel is approximately one quarter of an A4 page width
+# (5.2 cm). At 600 dpi this remains suitable for assembly in PowerPoint.
+paper_figure_folder <- file.path("results", "paper_figure")
+dir.create(paper_figure_folder, recursive = TRUE, showWarnings = FALSE)
+
+save_paper_panel_tiff <- function(plot, filename, width = 2.05, height = 1.70) {
+  ggsave(
+    file.path(paper_figure_folder, paste0(filename, ".tiff")),
+    plot = plot,
+    width = width,
+    height = height,
+    units = "in",
+    dpi = 600,
+    compression = "lzw",
+    device = "tiff",
+    bg = "white"
+  )
+}
+```
+
+# Section 1 — Glycerol versus Classic sorting
+
+## 1.1 Aim
+
+This section compares sorting methods in 45 paired soil samples. Agronomic
+treatments are additive adjustment variables through `Tillage + CoverCrop`;
+`Sample_ID` preserves the paired design.
+
+## 1.2 Import and prepare data
+
+```{r gc-import}
+gc_data <- read.table(
+  "microarthropods_sorting_methods.txt", header = TRUE, sep = "\t",
+  stringsAsFactors = FALSE, check.names = FALSE
+)
+names(gc_data) <- trimws(names(gc_data))
+# Harmonise spelling/capitalisation from the source file, then use
+# publication-ready method labels throughout tables and figures.
+gc_data$METHOD <- toupper(trimws(gc_data$METHOD))
+gc_data$METHOD[gc_data$METHOD == "GLICEROL"] <- "GLYCEROL"
+gc_data$METHOD <- factor(
+  gc_data$METHOD,
+  levels = c("GLYCEROL", "CLASSIC"),
+  labels = c("Glycerol", "Classic")
+)
+gc_data$Sample_ID <- factor(gc_data$Sample_ID)
+gc_data$Tillage <- factor(gc_data$Tillage, levels = c("T", "NT25", "NT3"))
+gc_data$CoverCrop <- factor(gc_data$CoverCrop, levels = c("N", "H"))
+
+gc_taxa_cols <- c(
+  "Acari", "Collembola", "Isopoda", "Hemiptera", "Diplopoda",
+  "Chilopoda", "Coleoptera", "Larvae", "Eggs", "Hymenoptera",
+  "Araneae", "Symphyla", "Pauropoda", "Diplura", "Dermaptera"
+)
+stopifnot(all(gc_taxa_cols %in% names(gc_data)))
+stopifnot(all(table(gc_data$Sample_ID) == 2))
+```
+
+## 1.3 Analysis and output settings
+
+```{r gc-settings}
+gc_colours <- c("Glycerol" = "#fdd49e", "Classic" = "#fff7bc")
+gc_output <- file.path("results", "Glycerol_vs_Classic")
+gc_figures <- file.path(gc_output, "figures")
+gc_tables <- file.path(gc_output, "tables")
+gc_models <- file.path(gc_output, "models")
+dir.create(gc_figures, recursive = TRUE, showWarnings = FALSE)
+dir.create(gc_tables, recursive = TRUE, showWarnings = FALSE)
+dir.create(gc_models, recursive = TRUE, showWarnings = FALSE)
+
+gc_format_p <- function(p, symbol = "P") {
+  if (is.na(p)) return(paste0("italic(", symbol, ") == NA"))
+  if (p < 0.001) return(paste0("italic(", symbol, ") < 0.001"))
+  paste0("italic(", symbol, ") == ", formatC(p, format = "f", digits = 3))
+}
+
+gc_estimates <- function(model, response = FALSE) {
+  z <- as.data.frame(
+    emmeans(model, ~ METHOD, type = if (response) "response" else "link")
+  )
+  e <- intersect(c("response", "rate", "prob", "emmean"), names(z))[1]
+  lo <- intersect(c("lower.CL", "asymp.LCL"), names(z))[1]
+  hi <- intersect(c("upper.CL", "asymp.UCL"), names(z))[1]
+  names(z)[names(z) == e] <- "estimate"
+  names(z)[names(z) == lo] <- "lower.CL"
+  names(z)[names(z) == hi] <- "upper.CL"
+  z
+}
+
+gc_contrast <- function(model) {
+  as.data.frame(summary(
+    pairs(emmeans(model, ~ METHOD)),
+    infer = c(TRUE, TRUE), level = 0.95
+  ))
+}
+
+gc_save_plot <- function(plot, name, width = 7, height = 5) {
+  ggsave(file.path(gc_figures, paste0(name, ".pdf")), plot,
+    width = width, height = height, units = "in", device = cairo_pdf)
+  ggsave(file.path(gc_figures, paste0(name, ".svg")), plot,
+    width = width, height = height, units = "in", device = grDevices::svg)
+  ggsave(file.path(gc_figures, paste0(name, ".tiff")), plot,
+    width = width, height = height, units = "in", dpi = 600,
+    compression = "lzw", device = "tiff")
+}
+
+gc_save_tables <- function(model, estimates, name) {
+  joint_test_results <- as.data.frame(
+    emmeans::joint_tests(model)
+  )
+
+  print(joint_test_results)
+
+  write.csv(estimates,
+    file.path(gc_tables, paste0(name, "_estimated_means.csv")),
+    row.names = FALSE)
+  write.csv(gc_contrast(model),
+    file.path(gc_tables, paste0(name, "_model_contrast.csv")),
+    row.names = FALSE)
+  write.csv(joint_test_results,
+    file.path(gc_tables, paste0(name, "_joint_tests.csv")),
+    row.names = FALSE)
+
+  invisible(joint_test_results)
+}
+
+gc_save_dharma <- function(x, name, width = 10, height = 5) {
+  pdf(file.path(gc_models, paste0(name, "_DHARMa.pdf")),
+    width = width, height = height)
+  plot(x)
+  dev.off()
+  png(file.path(gc_models, paste0(name, "_DHARMa.png")),
+    width = width, height = height, units = "in", res = 300)
+  plot(x)
+  dev.off()
+}
+
+gc_lmm_checks <- function(model, name, width = 12, height = 8) {
+  convergence <- check_convergence(model)
+  singularity <- check_singularity(model)
+  collinearity <- check_collinearity(model)
+  normality <- check_normality(model)
+  homoscedasticity <- check_heteroscedasticity(model)
+  print(convergence)
+  print(singularity)
+  print(collinearity)
+  print(normality)
+  print(homoscedasticity)
+
+  z <- check_model(model)
+  pdf(file.path(gc_models, paste0(name, "_diagnostics.pdf")),
+    width = width, height = height)
+  print(z)
+  dev.off()
+  png(file.path(gc_models, paste0(name, "_diagnostics.png")),
+    width = width, height = height, units = "in", res = 300)
+  print(z)
+  dev.off()
+  invisible(list(
+    convergence = convergence,
+    singularity = singularity,
+    collinearity = collinearity,
+    normality = normality,
+    homoscedasticity = homoscedasticity,
+    diagnostic_plots = z
+  ))
+}
+
+gc_paired_plot <- function(
+    d, response, emm, p, y, log_y = FALSE, p_text_size = 4, p_symbol = "P") {
+  label_y <- max(c(d[[response]], emm$upper.CL), na.rm = TRUE) *
+    if (log_y) 1.35 else 1.12
+  g <- ggplot(d, aes(x = METHOD, y = .data[[response]])) +
+    geom_boxplot(aes(fill = METHOD), width = 0.55, alpha = 0.55,
+      outlier.shape = NA, colour = "black", linewidth = 0.5) +
+    geom_line(aes(group = Sample_ID), colour = "grey75", linewidth = 0.4) +
+    geom_point(aes(fill = METHOD), shape = 21, size = 2.3) +
+    geom_errorbar(data = emm,
+      aes(x = METHOD, ymin = lower.CL, ymax = upper.CL),
+      width = 0.12, linewidth = 0.8, inherit.aes = FALSE) +
+    geom_point(data = emm, aes(x = METHOD, y = estimate),
+      shape = 23, size = 4, fill = "white", stroke = 1,
+      inherit.aes = FALSE) +
+    annotate("text", x = 1.5, y = label_y,
+      label = gc_format_p(p, p_symbol), parse = TRUE, size = p_text_size) +
+    scale_fill_manual(values = gc_colours) +
+    theme_classic() +
+    theme(legend.position = "none", text = element_text(size = 11)) +
+    labs(x = "Sorting method", y = y)
+  if (log_y) {
+    g + scale_y_log10(expand = expansion(mult = c(0.05, 0.16)))
+  } else {
+    g + scale_y_continuous(expand = expansion(mult = c(0.05, 0.16)))
+  }
+}
+```
+
+### Sampling dimensions
+
+```{r gc-dimensions}
+gc_dimensions <- data.frame(
+  Sampling_device = "Core", Radius_cm = 2.5, Diameter_cm = 5,
+  Height_cm = 5, Total_area_cm2 = pi * 2.5^2,
+  Total_area_m2 = pi * 0.025^2, Total_volume_cm3 = pi * 2.5^2 * 5
+)
+knitr::kable(gc_dimensions, digits = c(NA, 2, 2, 2, 2, 6, 2),
+  caption = "Sampling dimensions for the sorting-method comparison.")
+write.csv(gc_dimensions,
+  file.path(gc_tables, "Glycerol_Classic_sampling_dimensions.csv"),
+  row.names = FALSE)
+```
+
+## 1.4 Total abundance recovered
+
+```{r gc-abundance}
+gc_data$TotalAbundance <- rowSums(gc_data[, gc_taxa_cols], na.rm = TRUE)
+
+# Basic response check: count distribution, zeros and mean-versus-variance
+summary(gc_data$TotalAbundance)
+data.frame(
+  n = sum(!is.na(gc_data$TotalAbundance)),
+  missing = sum(is.na(gc_data$TotalAbundance)),
+  zeros = sum(gc_data$TotalAbundance == 0, na.rm = TRUE),
+  mean = mean(gc_data$TotalAbundance, na.rm = TRUE),
+  variance = var(gc_data$TotalAbundance, na.rm = TRUE)
+)
+ggplot(gc_data, aes(TotalAbundance)) +
+  geom_histogram(bins = 20, colour = "black", fill = "grey80") +
+  facet_wrap(~METHOD, scales = "free_y") +
+  theme_classic()
+
+gc_m_abundance <- glmmTMB(
+  TotalAbundance ~ METHOD + Tillage + CoverCrop + (1 | Sample_ID),
+  family = nbinom2(link = "log"), data = gc_data
+)
+summary(gc_m_abundance)
+check_convergence(gc_m_abundance)
+check_singularity(gc_m_abundance)
+check_collinearity(gc_m_abundance)
+set.seed(123)
+gc_dh_abundance <- simulateResiduals(gc_m_abundance, n = 1000)
+plot(gc_dh_abundance)
+testUniformity(gc_dh_abundance, plot = FALSE)
+testDispersion(gc_dh_abundance, plot = FALSE)
+testZeroInflation(gc_dh_abundance, plot = FALSE)
+testOutliers(gc_dh_abundance, plot = FALSE)
+gc_save_dharma(gc_dh_abundance, "Glycerol_Classic_abundance")
+gc_emm_abundance <- gc_estimates(gc_m_abundance, TRUE)
+gc_ctr_abundance <- gc_contrast(gc_m_abundance)
+gc_p_abundance <- gc_paired_plot(gc_data, "TotalAbundance",
+  gc_emm_abundance, gc_ctr_abundance$p.value[1],
+  "Individuals recovered per sample", TRUE, p_text_size = 2.5, p_symbol = "p")
+gc_p_abundance
+gc_save_plot(gc_p_abundance, "Glycerol_Classic_abundance")
+
+gc_p_abundance_paper <- gc_p_abundance +
+  # v5: shorter y-axis title so it is not cut off in Figure 1A.
+  labs(x = NULL, y = "Individuals per sample") +
+  theme(
+    text = element_text(size = 8),
+    axis.title = element_text(size = 8),
+    axis.text = element_text(size = 7),
+    plot.margin = margin(3, 3, 3, 3)
+  )
+save_paper_panel_tiff(gc_p_abundance_paper, "figures1A1")
+
+gc_save_tables(gc_m_abundance, gc_emm_abundance,
+  "Glycerol_Classic_abundance")
+```
+
+## 1.5 Taxon richness
+
+```{r gc-richness}
+gc_data$Richness <- rowSums(gc_data[, gc_taxa_cols] > 0)
+
+# Basic response check: integer counts, zeros and mean-versus-variance
+summary(gc_data$Richness)
+data.frame(
+  n = sum(!is.na(gc_data$Richness)),
+  missing = sum(is.na(gc_data$Richness)),
+  zeros = sum(gc_data$Richness == 0, na.rm = TRUE),
+  mean = mean(gc_data$Richness, na.rm = TRUE),
+  variance = var(gc_data$Richness, na.rm = TRUE)
+)
+ggplot(gc_data, aes(Richness)) +
+  geom_histogram(binwidth = 1, boundary = -0.5,
+    colour = "black", fill = "grey80") +
+  facet_wrap(~METHOD) +
+  theme_classic()
+
+gc_m_richness <- glmmTMB(
+  Richness ~ METHOD + Tillage + CoverCrop + (1 | Sample_ID),
+  family = genpois(link = "log"), data = gc_data
+)
+summary(gc_m_richness)
+check_convergence(gc_m_richness)
+check_singularity(gc_m_richness)
+check_collinearity(gc_m_richness)
+set.seed(123)
+gc_dh_richness <- simulateResiduals(gc_m_richness, n = 5000)
+plot(gc_dh_richness)
+testUniformity(gc_dh_richness, plot = FALSE)
+testDispersion(gc_dh_richness, plot = FALSE)
+testZeroInflation(gc_dh_richness, plot = FALSE)
+testOutliers(gc_dh_richness, plot = FALSE)
+gc_save_dharma(gc_dh_richness, "Glycerol_Classic_richness")
+gc_emm_richness <- gc_estimates(gc_m_richness, TRUE)
+gc_ctr_richness <- gc_contrast(gc_m_richness)
+gc_p_richness <- gc_paired_plot(gc_data, "Richness",
+  gc_emm_richness, gc_ctr_richness$p.value[1], "Taxon richness")
+gc_p_richness
+gc_save_plot(gc_p_richness, "Glycerol_Classic_richness")
+gc_save_tables(gc_m_richness, gc_emm_richness,
+  "Glycerol_Classic_richness")
+```
+
+## 1.6 Shannon diversity
+
+```{r gc-shannon}
+gc_counts <- gc_data[, gc_taxa_cols]
+gc_data$Shannon <- diversity(gc_counts, "shannon")
+
+# Basic response check: continuous distribution used to assess Gaussian LMM suitability
+summary(gc_data$Shannon)
+data.frame(
+  missing = sum(is.na(gc_data$Shannon)),
+  mean = mean(gc_data$Shannon, na.rm = TRUE),
+  standard_deviation = sd(gc_data$Shannon, na.rm = TRUE)
+)
+ggplot(gc_data, aes(Shannon)) +
+  geom_histogram(bins = 15, colour = "black", fill = "grey80") +
+  facet_wrap(~METHOD, scales = "free_y") +
+  theme_classic()
+
+gc_m_shannon <- lmer(
+  Shannon ~ METHOD + Tillage + CoverCrop + (1 | Sample_ID), data = gc_data
+)
+summary(gc_m_shannon)
+gc_shannon_checks <- gc_lmm_checks(
+  gc_m_shannon,
+  "Glycerol_Classic_Shannon"
+)
+gc_shannon_checks$diagnostic_plots
+gc_emm_shannon <- gc_estimates(gc_m_shannon)
+gc_ctr_shannon <- gc_contrast(gc_m_shannon)
+gc_p_shannon <- gc_paired_plot(gc_data, "Shannon",
+  gc_emm_shannon, gc_ctr_shannon$p.value[1],
+  "Shannon diversity index (H')")
+gc_p_shannon
+gc_save_plot(gc_p_shannon, "Glycerol_Classic_Shannon")
+gc_save_tables(gc_m_shannon, gc_emm_shannon,
+  "Glycerol_Classic_Shannon")
+
+```
+
+## 1.7 Simpson diversity
+
+```{r gc-simpson}
+gc_data$Simpson <- diversity(gc_counts, "simpson")
+
+# Basic response check
+summary(gc_data$Simpson)
+data.frame(
+  missing = sum(is.na(gc_data$Simpson)),
+  at_or_below_zero = sum(gc_data$Simpson <= 0, na.rm = TRUE),
+  at_or_above_one = sum(gc_data$Simpson >= 1, na.rm = TRUE)
+)
+ggplot(gc_data, aes(Simpson)) +
+  geom_histogram(bins = 15, colour = "black", fill = "grey80") +
+  facet_wrap(~METHOD, scales = "free_y") +
+  theme_classic()
+
+# Pair the two observations from each soil sample explicitly.
+gc_simpson_pairs <- gc_data %>%
+  dplyr::select(Sample_ID, METHOD, Simpson) %>%
+  tidyr::pivot_wider(names_from = METHOD, values_from = Simpson) %>%
+  tidyr::drop_na(Glycerol, Classic)
+
+gc_simpson_test <- wilcox.test(
+  gc_simpson_pairs$Glycerol,
+  gc_simpson_pairs$Classic,
+  paired = TRUE,
+  exact = FALSE,
+  conf.int = TRUE,
+  conf.level = 0.95
+)
+gc_simpson_test
+
+gc_simpson_test_table <- data.frame(
+  Comparison = "Glycerol - Classic",
+  Paired_samples = nrow(gc_simpson_pairs),
+  Wilcoxon_W = unname(gc_simpson_test$statistic),
+  Estimated_paired_shift = if (length(gc_simpson_test$estimate))
+    unname(gc_simpson_test$estimate) else NA_real_,
+  CI95_lower = gc_simpson_test$conf.int[1],
+  CI95_upper = gc_simpson_test$conf.int[2],
+  p_value = gc_simpson_test$p.value
+)
+
+gc_simpson_descriptive <- gc_data %>%
+  dplyr::group_by(METHOD) %>%
+  dplyr::summarise(
+    n = sum(!is.na(Simpson)),
+    Median = median(Simpson, na.rm = TRUE),
+    Q1 = quantile(Simpson, 0.25, na.rm = TRUE),
+    Q3 = quantile(Simpson, 0.75, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+simpson_label_y <- max(gc_data$Simpson, na.rm = TRUE) * 1.10
+gc_p_simpson <- ggplot(gc_data, aes(METHOD, Simpson)) +
+  geom_boxplot(
+    aes(fill = METHOD), width = 0.55, alpha = 0.55,
+    outlier.shape = NA, colour = "black", linewidth = 0.5
+  ) +
+  geom_line(aes(group = Sample_ID), colour = "grey75", linewidth = 0.45) +
+  geom_point(
+    aes(fill = METHOD), shape = 21, size = 2.4,
+    colour = "black"
+  ) +
+  annotate(
+    "text", x = 1.5, y = simpson_label_y,
+    label = gc_format_p(gc_simpson_test$p.value),
+    parse = TRUE, size = 4
+  ) +
+  scale_fill_manual(values = gc_colours) +
+  scale_y_continuous(expand = expansion(mult = c(0.04, 0.16))) +
+  theme_classic() +
+  theme(legend.position = "none", text = element_text(size = 11)) +
+  labs(
+    x = "Sorting method",
+    y = "Simpson diversity index (1 - D)"
+  )
+
+gc_p_simpson
+gc_save_plot(gc_p_simpson, "Glycerol_Classic_Simpson")
+
+write.csv(
+  gc_simpson_test_table,
+  file.path(gc_tables, "Glycerol_Classic_Simpson_Wilcoxon_test.csv"),
+  row.names = FALSE
+)
+write.csv(
+  gc_simpson_descriptive,
+  file.path(gc_tables, "Glycerol_Classic_Simpson_descriptive_statistics.csv"),
+  row.names = FALSE
+)
+write.csv(
+  gc_simpson_pairs,
+  file.path(gc_tables, "Glycerol_Classic_Simpson_paired_values.csv"),
+  row.names = FALSE
+)
+
+# Updated overview of the analyses used for the Glycerol-Classic comparison.
+gc_model_summary <- data.frame(
+  Outcome = c(
+    "Total abundance", "Taxon richness", "Shannon diversity",
+    "Simpson diversity", "Community composition"
+  ),
+  Response_type = c(
+    "Count", "Count", "Continuous", "Bounded paired values",
+    "Multivariate taxon counts"
+  ),
+  Analysis = c(
+    "GLMM", "GLMM", "LMM", "Paired Wilcoxon signed-rank test",
+    "Paired PERMANOVA"
+  ),
+  Family_or_distance = c(
+    "Negative binomial (NB2), log link",
+    "Generalized Poisson, log link",
+    "Gaussian, identity link",
+    "Distribution-free paired comparison",
+    "Bray-Curtis dissimilarity"
+  ),
+  Adjustment_or_pairing = c(
+    rep("Tillage + CoverCrop; random intercept: Sample_ID", 3),
+    "Paired by Sample_ID",
+    "Permutations restricted within Sample_ID"
+  )
+)
+
+knitr::kable(
+  gc_model_summary,
+  caption = "Analysis summary for the Glycerol-Classic comparison."
+)
+write.csv(
+  gc_model_summary,
+  file.path(gc_tables, "Glycerol_Classic_model_summary.csv"),
+  row.names = FALSE
+)
+```
+
+
+
+## 1.8 Community composition
+
+Agronomic treatment is constant within each pair and is controlled through
+restricted permutations within `Sample_ID`.
+
+```{r gc-community}
+gc_comm <- gc_data[, gc_taxa_cols]
+set.seed(123)
+gc_permanova <- adonis2(
+  gc_comm ~ METHOD, data = gc_data, method = "bray",
+  permutations = 999, strata = gc_data$Sample_ID
+)
+gc_permanova
+write.csv(as.data.frame(gc_permanova),
+  file.path(gc_tables, "Glycerol_Classic_PERMANOVA.csv"),
+  row.names = TRUE)
+
+gc_dist <- vegdist(gc_comm, "bray")
+gc_bd <- betadisper(gc_dist, gc_data$METHOD)
+gc_dispersion <- anova(gc_bd)
+gc_dispersion
+write.csv(as.data.frame(gc_dispersion),
+  file.path(gc_tables, "Glycerol_Classic_beta_dispersion.csv"),
+  row.names = TRUE)
+
+set.seed(123)
+gc_nmds <- metaMDS(
+  gc_comm, "bray", k = 2, trymax = 100,
+  autotransform = FALSE, trace = FALSE
+)
+gc_scores <- as.data.frame(scores(gc_nmds, display = "sites"))
+gc_scores$METHOD <- gc_data$METHOD
+gc_scores$Sample_ID <- gc_data$Sample_ID
+gc_ellipse_scores <- gc_scores |>
+  group_by(METHOD) |>
+  filter(n() >= 3) |>
+  ungroup()
+gc_f <- gc_permanova$F[1]
+gc_r2 <- gc_permanova$R2[1]
+gc_perm_p <- gc_permanova[["Pr(>F)"]][1]
+gc_perm_text <- if (gc_perm_p < 0.001) "< 0.001" else
+  paste0("= ", formatC(gc_perm_p, format = "f", digits = 3))
+gc_p_nmds <- ggplot(gc_scores, aes(NMDS1, NMDS2, colour = METHOD)) +
+  stat_ellipse(
+    data = gc_ellipse_scores, aes(fill = METHOD), geom = "polygon",
+    alpha = 0.10, colour = NA, level = 0.95
+  ) +
+  stat_ellipse(data = gc_ellipse_scores, linewidth = 0.8, level = 0.95) +
+  geom_line(aes(group = Sample_ID), colour = "grey55", alpha = 0.75,
+    linewidth = 0.6) +
+  geom_point(aes(fill = METHOD), shape = 21, size = 3.2, colour = "black") +
+  geom_text(aes(label = Sample_ID), vjust = -0.8, size = 3,
+    check_overlap = TRUE, show.legend = FALSE) +
+  scale_colour_manual(values = gc_colours) +
+  scale_fill_manual(values = gc_colours) +
+  coord_equal() +
+  theme_classic() +
+  theme(text = element_text(size = 11)) +
+  labs(
+    title = "Abundance-weighted mesofauna assemblage structure",
+    x = "NMDS1", y = "NMDS2",
+    colour = "Sorting method", fill = "Sorting method",
+    subtitle = paste0(
+      "PERMANOVA: F = ", formatC(gc_f, format = "f", digits = 2),
+      ", R² = ", formatC(gc_r2, format = "f", digits = 3),
+      ", P ", gc_perm_text
+    ),
+    caption = paste0(
+      "Bray-Curtis dissimilarity on taxon counts; NMDS stress = ",
+      formatC(gc_nmds$stress, format = "f", digits = 3)
+    )
+  )
+gc_p_nmds
+gc_save_plot(gc_p_nmds, "Glycerol_Classic_NMDS",
+  width = 7, height = 5.5)
+write.csv(gc_scores,
+  file.path(gc_tables, "Glycerol_Classic_NMDS_scores.csv"),
+  row.names = FALSE)
+```
+
+## 1.9 Taxonomic composition
+
+```{r gc-taxonomic-composition}
+gc_relative <- gc_data %>%
+  dplyr::select(Sample_ID, METHOD, dplyr::all_of(gc_taxa_cols)) %>%
+  tidyr::pivot_longer(dplyr::all_of(gc_taxa_cols), names_to = "Taxon",
+    values_to = "Abundance") %>%
+  dplyr::group_by(Sample_ID, METHOD) %>%
+  dplyr::mutate(Relative_abundance = Abundance / sum(Abundance)) %>%
+  dplyr::ungroup()
+gc_taxon_colours <- setNames(
+  scales::hue_pal()(length(gc_taxa_cols)), gc_taxa_cols
+)
+gc_p_relative <- ggplot(gc_relative,
+  aes(Sample_ID, Relative_abundance, fill = Taxon)) +
+  geom_col() +
+  facet_wrap(~METHOD, scales = "free_x") +
+  scale_fill_manual(values = gc_taxon_colours) +
+  scale_y_continuous(labels = scales::label_percent(),
+    expand = expansion(mult = c(0, 0.02))) +
+  theme_classic() +
+  theme(axis.text.x = element_text(angle = 90, hjust = 1, size = 6)) +
+  labs(x = "Sample", y = "Relative abundance (%)", fill = "Taxon")
+gc_p_relative
+gc_save_plot(gc_p_relative, "Glycerol_Classic_relative_abundance",
+  width = 13, height = 6)
+
+gc_absolute <- gc_data %>%
+  dplyr::select(METHOD, dplyr::all_of(gc_taxa_cols)) %>%
+  tidyr::pivot_longer(dplyr::all_of(gc_taxa_cols), names_to = "Taxon",
+    values_to = "Count") %>%
+  dplyr::group_by(METHOD, Taxon) %>%
+  dplyr::summarise(Absolute_count = sum(Count), .groups = "drop") %>%
+  dplyr::mutate(Taxon = factor(Taxon, levels = gc_taxa_cols))
+gc_p_absolute <- ggplot(gc_absolute,
+  aes(METHOD, Absolute_count, fill = METHOD)) +
+  geom_col(width = 0.68) +
+  geom_text(aes(label = Absolute_count), vjust = -0.25, size = 3) +
+  facet_wrap(~Taxon, scales = "free_y", ncol = 4, drop = FALSE) +
+  scale_fill_manual(values = gc_colours) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.18))) +
+  guides(fill = "none") +
+  theme_classic() +
+  theme(strip.text = element_text(size = 9, face = "bold")) +
+  labs(title = "Absolute microarthropod counts by taxon",
+    subtitle = "Raw totals across 45 paired samples per method",
+    x = "Sorting method", y = "Absolute count")
+gc_p_absolute
+gc_save_plot(gc_p_absolute, "Glycerol_Classic_absolute_counts_by_taxon",
+  width = 12, height = 9)
+write.csv(gc_relative,
+  file.path(gc_tables, "Glycerol_Classic_relative_abundance_data.csv"),
+  row.names = FALSE)
+write.csv(gc_absolute,
+  file.path(gc_tables, "Glycerol_Classic_absolute_counts_by_taxon.csv"),
+  row.names = FALSE)
+```
+
+## 1.10 Acari and Collembola recovery
+
+```{r gc-recovery}
+gc_recovery <- gc_data %>%
+  dplyr::select(Sample_ID, Tillage, CoverCrop, METHOD, Acari, Collembola) %>%
+  tidyr::pivot_wider(names_from = METHOD, values_from = c(Acari, Collembola)) %>%
+  dplyr::mutate(
+    Acari_recovery_pct = ifelse(Acari_Classic > 0,
+      100 * Acari_Glycerol / Acari_Classic, NA_real_),
+    Collembola_recovery_pct = ifelse(Collembola_Classic > 0,
+      100 * Collembola_Glycerol / Collembola_Classic, NA_real_)
+  )
+gc_recovery_summary <- gc_recovery %>%
+  summarise(
+    Acari_n = sum(!is.na(Acari_recovery_pct)),
+    Acari_median_pct = median(Acari_recovery_pct, na.rm = TRUE),
+    Acari_Q1_pct = quantile(Acari_recovery_pct, .25, na.rm = TRUE),
+    Acari_Q3_pct = quantile(Acari_recovery_pct, .75, na.rm = TRUE),
+    Collembola_n = sum(!is.na(Collembola_recovery_pct)),
+    Collembola_median_pct = median(Collembola_recovery_pct, na.rm = TRUE),
+    Collembola_Q1_pct = quantile(Collembola_recovery_pct, .25, na.rm = TRUE),
+    Collembola_Q3_pct = quantile(Collembola_recovery_pct, .75, na.rm = TRUE)
+  )
+knitr::kable(gc_recovery_summary, digits = 1,
+  caption = "Glycerol recovery relative to Classic sorting.")
+write.csv(gc_recovery,
+  file.path(gc_tables, "Glycerol_Classic_recovery_by_sample.csv"),
+  row.names = FALSE)
+write.csv(gc_recovery_summary,
+  file.path(gc_tables, "Glycerol_Classic_recovery_summary.csv"),
+  row.names = FALSE)
+
+# Compact recovery summary for manuscript Figure 1, panel A.
+# The point is the median paired-sample recovery and the line is the IQR.
+gc_recovery_panel_summary <- data.frame(
+  Taxon = factor(
+    c("Acari", "Collembola"),
+    levels = c("Acari", "Collembola")
+  ),
+  n = c(gc_recovery_summary$Acari_n,
+    gc_recovery_summary$Collembola_n),
+  Median_recovery = c(gc_recovery_summary$Acari_median_pct,
+    gc_recovery_summary$Collembola_median_pct),
+  Q1 = c(gc_recovery_summary$Acari_Q1_pct,
+    gc_recovery_summary$Collembola_Q1_pct),
+  Q3 = c(gc_recovery_summary$Acari_Q3_pct,
+    gc_recovery_summary$Collembola_Q3_pct)
+) %>%
+  dplyr::mutate(
+    Result_label = paste0(
+      formatC(Median_recovery, format = "f", digits = 0),
+      "%\nIQR ",
+      formatC(Q1, format = "f", digits = 0),
+      "-",
+      formatC(Q3, format = "f", digits = 0),
+      "%"
+    )
+  )
+
+gc_p_recovery_summary <- ggplot(
+  gc_recovery_panel_summary,
+  aes(x = Taxon, y = Median_recovery)
+) +
+  geom_hline(
+    yintercept = 100,
+    linetype = 2,
+    linewidth = 0.6,
+    colour = "grey45"
+  ) +
+  geom_errorbar(
+    aes(ymin = Q1, ymax = Q3),
+    width = 0.12,
+    linewidth = 0.9
+  ) +
+  geom_point(
+    shape = 21,
+    size = 4.2,
+    stroke = 0.7,
+    fill = gc_colours[["Glycerol"]],
+    colour = "black"
+  ) +
+  geom_text(
+    aes(label = Result_label),
+    nudge_y = 9,
+    size = 2.0,
+    lineheight = 0.9
+  ) +
+  scale_y_continuous(
+    limits = c(70, 115),
+    breaks = seq(70, 110, 10),
+    labels = function(x) paste0(x, "%"),
+    expand = expansion(mult = c(0.02, 0.05))
+  ) +
+  theme_classic() +
+  theme(
+    legend.position = "none",
+    text = element_text(size = 11)
+  ) +
+  labs(
+    x = NULL,
+    y = "Glycerol recovery relative to Classic",
+    caption = "Points show paired-sample medians; bars show interquartile ranges. Dashed line indicates equal recovery."
+  )
+
+gc_p_recovery_summary
+gc_save_plot(
+  gc_p_recovery_summary,
+  "Figure_panel_B_Acari_Collembola_recovery_summary",
+  width = 5.5,
+  height = 4.2
+)
+
+gc_p_recovery_summary_paper <- gc_p_recovery_summary +
+  labs(
+    y = "Relative recovery (%)",
+    caption = NULL
+  ) +
+  scale_y_continuous(
+    limits = c(80, 112),
+    breaks = seq(70, 120, 10),
+    expand = expansion(mult = c(0.02, 0.10))
+  ) +
+  coord_cartesian(clip = "off") +
+  theme(
+    text = element_text(size = 8),
+    axis.title = element_text(size = 8),
+    axis.text = element_text(size = 7),
+    plot.margin = margin(3, 3, 8, 3)
+  )
+
+save_paper_panel_tiff(
+  gc_p_recovery_summary_paper,
+  "figures1A2",
+  width = 1.85,
+  height = 1.70
+)
+
+write.csv(
+  gc_recovery_panel_summary,
+  file.path(gc_tables,
+    "Glycerol_Classic_recovery_panel_summary.csv"),
+  row.names = FALSE
+)
+
+# Supplementary sample-level recovery plot. Classic sorting is the 100% reference.
+gc_recovery_plot_data <- dplyr::bind_rows(
+  gc_recovery %>%
+    dplyr::transmute(
+      Sample_ID,
+      Taxon = "Acari",
+      Glycerol_count = Acari_Glycerol,
+      Classic_count = Acari_Classic,
+      Recovery_percent = Acari_recovery_pct
+    ),
+  gc_recovery %>%
+    dplyr::transmute(
+      Sample_ID,
+      Taxon = "Collembola",
+      Glycerol_count = Collembola_Glycerol,
+      Classic_count = Collembola_Classic,
+      Recovery_percent = Collembola_recovery_pct
+    )
+)
+
+gc_p_recovery <- ggplot(
+  gc_recovery_plot_data,
+  aes(x = Sample_ID, y = Recovery_percent)
+) +
+  geom_hline(yintercept = 100, linetype = 2, colour = "grey45") +
+  geom_segment(
+    aes(xend = Sample_ID, y = 100, yend = Recovery_percent),
+    colour = "grey75",
+    na.rm = TRUE
+  ) +
+  geom_point(aes(size = Classic_count), shape = 21,
+    fill = gc_colours[["Glycerol"]],
+    na.rm = TRUE) +
+  scale_size_continuous(range = c(2, 7), name = "Classic count") +
+  facet_wrap(~Taxon, ncol = 1, scales = "free_y") +
+  coord_flip() +
+  theme_classic() +
+  theme(
+    axis.text.y = element_text(size = 6),
+    strip.text = element_text(face = "bold")
+  ) +
+  labs(
+    x = "Paired soil sample",
+    y = "Glycerol recovery relative to Classic (%)",
+    caption = "Dashed line indicates equal recovery (100%). Samples with zero Classic counts are omitted."
+  )
+
+gc_p_recovery
+gc_save_plot(
+  gc_p_recovery,
+  "Glycerol_Classic_Acari_Collembola_recovery_by_sample",
+  width = 8,
+  height = 11
+)
+write.csv(
+  gc_recovery_plot_data,
+  file.path(gc_tables, "Glycerol_Classic_recovery_plot_data.csv"),
+  row.names = FALSE
+)
+```
+
+### 1.10.1 Abundance-dependent Acari and Collembola recovery
+
+```{r gc-abundance-dependent-recovery}
+# ------------------------------------------------------------
+# Supplementary analysis:
+# Does relative recovery change with animal abundance?
+# ------------------------------------------------------------
+
+gc_abundance_recovery <- dplyr::bind_rows(
+  gc_recovery %>%
+    dplyr::transmute(
+      Sample_ID,
+      Taxon = "Acari",
+      Glycerol_count = Acari_Glycerol,
+      Classic_count = Acari_Classic
+    ),
+  gc_recovery %>%
+    dplyr::transmute(
+      Sample_ID,
+      Taxon = "Collembola",
+      Glycerol_count = Collembola_Glycerol,
+      Classic_count = Collembola_Classic
+    )
+) %>%
+  dplyr::mutate(
+    # Average number found by the two sorting methods
+    Mean_abundance = (Glycerol_count + Classic_count) / 2,
+
+    # Log ratio; 0.5 allows samples containing zero individuals
+    Log_recovery_ratio = log(
+      (Glycerol_count + 0.5) /
+      (Classic_count + 0.5)
+    )
+  )
+
+# Run a separate Spearman correlation for each taxon
+gc_recovery_correlations <- lapply(
+  split(gc_abundance_recovery, gc_abundance_recovery$Taxon),
+  function(taxon_data) {
+    test_result <- cor.test(
+      taxon_data$Mean_abundance,
+      taxon_data$Log_recovery_ratio,
+      method = "spearman",
+      exact = FALSE
+    )
+
+    data.frame(
+      Taxon = unique(taxon_data$Taxon),
+      n = sum(complete.cases(
+        taxon_data$Mean_abundance,
+        taxon_data$Log_recovery_ratio
+      )),
+      Spearman_rho = unname(test_result$estimate),
+      p_value = test_result$p.value
+    )
+  }
+) %>%
+  dplyr::bind_rows() %>%
+  dplyr::mutate(
+    Plot_label = paste0(
+      "rho = ",
+      formatC(Spearman_rho, format = "f", digits = 2),
+      "\n",
+      ifelse(
+        p_value < 0.001,
+        "P < 0.001",
+        paste0(
+          "P = ",
+          formatC(p_value, format = "f", digits = 3)
+        )
+      )
+    )
+  )
+
+gc_recovery_correlations
+
+# Positions for correlation annotations
+gc_recovery_annotations <- gc_abundance_recovery %>%
+  dplyr::group_by(Taxon) %>%
+  dplyr::summarise(
+    x = min(Mean_abundance, na.rm = TRUE),
+    y = max(Log_recovery_ratio, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  dplyr::left_join(
+    gc_recovery_correlations,
+    by = "Taxon"
+  )
+
+# Supplementary plot
+gc_p_abundance_recovery <- ggplot(
+  gc_abundance_recovery,
+  aes(
+    x = Mean_abundance,
+    y = Log_recovery_ratio
+  )
+) +
+  geom_hline(
+    yintercept = 0,
+    linetype = 2,
+    colour = "grey45"
+  ) +
+  geom_point(
+    shape = 21,
+    size = 2.8,
+    fill = gc_colours[["Glycerol"]],
+    colour = "black",
+    alpha = 0.8
+  ) +
+  geom_smooth(
+    method = "loess",
+    formula = y ~ x,
+    se = TRUE,
+    colour = "#2c7fb8",
+    fill = "#bdd7e7",
+    linewidth = 0.8
+  ) +
+  geom_text(
+    data = gc_recovery_annotations,
+    aes(
+      x = x,
+      y = y,
+      label = Plot_label
+    ),
+    hjust = 0,
+    vjust = 1,
+    inherit.aes = FALSE,
+    size = 3.5
+  ) +
+  facet_wrap(
+    ~Taxon,
+    scales = "free"
+  ) +
+  scale_x_continuous(
+    trans = scales::pseudo_log_trans(base = 10)
+  ) +
+  theme_classic() +
+  theme(
+    strip.text = element_text(face = "bold")
+  ) +
+  labs(
+    x = "Mean abundance across Glycerol and Classic",
+    y = "Log recovery ratio: Glycerol / Classic",
+    caption = paste0(
+      "The horizontal line indicates equal recovery; positive values favour ",
+      "Glycerol and negative values favour Classic.\n",
+      "A pseudocount of 0.5 was added before calculating ratios."
+    )
+  )
+
+gc_p_abundance_recovery
+
+# Save supplementary figure
+gc_save_plot(
+  gc_p_abundance_recovery,
+  "Supplementary_Glycerol_Classic_abundance_dependent_recovery",
+  width = 8,
+  height = 5.5
+)
+
+# Save results and underlying data
+write.csv(
+  gc_recovery_correlations %>%
+    dplyr::select(-Plot_label),
+  file.path(
+    gc_tables,
+    "Glycerol_Classic_abundance_recovery_Spearman.csv"
+  ),
+  row.names = FALSE
+)
+
+write.csv(
+  gc_abundance_recovery,
+  file.path(
+    gc_tables,
+    "Glycerol_Classic_abundance_recovery_plot_data.csv"
+  ),
+  row.names = FALSE
+)
+```
+
+
+## 1.11 Operational processing capacity
+
+The following plots reproduce recorded operational projections for Classic and
+Glycerol processing while morphological sorting was retained. The workbook
+contains reconstructed summary estimates rather than replicated raw timing
+observations; these outputs should therefore be described as operational
+projections rather than inferential experimental results.
+
+```{r glycerol-processing-capacity}
+effort_capacity_file <- "effort_quantification_data.xlsx"
+
+if (!file.exists(effort_capacity_file)) {
+  stop("Processing-capacity workbook not found: ", effort_capacity_file)
+}
+
+gc_effort_capacity <- readxl::read_excel(
+  effort_capacity_file,
+  sheet = "Plot estimates",
+  range = "A1:G3"
+) |>
+  dplyr::rename(
+    monthly_mean = `Monthly mean`,
+    monthly_lower = `Monthly lower`,
+    monthly_upper = `Monthly upper`,
+    daily_mean = `Daily mean`,
+    daily_lower = `Daily lower`,
+    daily_upper = `Daily upper`
+  ) |>
+  dplyr::mutate(Method = factor(Method, levels = c("Classic", "Glycerol")))
+
+gc_effort_colours <- c(Classic = "#E69F00", Glycerol = "#0072B2")
+
+gc_effort_monthly_plot <- ggplot(
+  gc_effort_capacity, aes(Method, monthly_mean, fill = Method)
+) +
+  geom_col(
+    width = 0.65, colour = "black", linewidth = 0.35, alpha = 0.75
+  ) +
+  geom_errorbar(
+    aes(ymin = monthly_lower, ymax = monthly_upper),
+    width = 0.12, linewidth = 0.7
+  ) +
+  scale_fill_manual(values = gc_effort_colours) +
+  scale_y_continuous(
+    limits = c(0, NA), expand = expansion(mult = c(0, 0.08))
+  ) +
+  labs(x = "Sorting method", y = "Projected samples per 20 work days") +
+  guides(fill = "none") +
+  theme_classic(base_size = 11)
+
+gc_effort_cumulative <- tidyr::crossing(gc_effort_capacity, Day = 1:20) |>
+  dplyr::mutate(
+    cumulative_mean = daily_mean * Day,
+    cumulative_lower = daily_lower * Day,
+    cumulative_upper = daily_upper * Day
+  )
+
+gc_effort_cumulative_plot <- ggplot(
+  gc_effort_cumulative,
+  aes(Day, cumulative_mean, colour = Method, fill = Method)
+) +
+  geom_ribbon(
+    aes(ymin = cumulative_lower, ymax = cumulative_upper),
+    alpha = 0.18, colour = NA
+  ) +
+  geom_line(linewidth = 0.9, linetype = 2) +
+  scale_colour_manual(values = gc_effort_colours) +
+  scale_fill_manual(values = gc_effort_colours) +
+  scale_x_continuous(breaks = seq(2, 20, 2)) +
+  scale_y_continuous(
+    limits = c(0, NA), expand = expansion(mult = c(0, 0.05))
+  ) +
+  labs(
+    x = "Work day", y = "Projected cumulative samples",
+    colour = "Sorting method", fill = "Sorting method"
+  ) +
+  theme_classic(base_size = 11) +
+  theme(legend.position = "bottom")
+
+gc_effort_monthly_plot
+gc_effort_cumulative_plot
+```
+
+# Section 2 — Primer comparison
+
+## 2.1 Aim
+
+This report compares metabarcoding diversity between primers **BF3BF2**
+(original sample prefix `PA`) and **Degen** (original sample prefix `PB`),
+including taxonomic composition at phylum, family, and genus level. All `PC`
+samples and biological pair 10, which was lost for technical reasons, are
+excluded at import. Read abundances are
+converted to presence (1) or absence (0) before all diversity analyses.
+Within-sample alpha diversity is therefore represented by OTU richness only.
+Incidence-based iNEXT analyses retain Hill numbers q = 0, 1, and 2 because they
+use differences in OTU occurrence frequency across the nine sampling units.
+
+## 2.2 Import and prepare data
+
+```{r primer-import-data}
+theme_set(theme_bw(base_size = 12) + theme(panel.grid.minor = element_blank()))
+primer_levels <- c("BF3BF2", "Degen")
+technique_colours <- c(BF3BF2 = "#0072B2", Degen = "#D55E00")
+primer_display_labels <- c(BF3BF2 = "BF3BR2", Degen = "Degen")
+set.seed(20260714)
+
+otu_file <- "otutable_curated.tsv"
+taxonomy_file <- "curated_OTUs_identification_result_MatchesOnly.xlsx"
+
+if (!file.exists(otu_file)) stop("OTU table not found: ", otu_file)
+if (!file.exists(taxonomy_file)) stop("Taxonomy table not found: ", taxonomy_file)
+
+# Header contains sample names; the first field of each data row is the OTU ID.
+sample_names <- scan(
+  otu_file, what = character(), sep = "\t", quote = "\"",
+  nlines = 1, quiet = TRUE
+)
+
+otu_rows <- read.delim(
+  otu_file, header = FALSE, skip = 1, sep = "\t", quote = "\"",
+  check.names = FALSE, stringsAsFactors = FALSE
+)
+
+if (ncol(otu_rows) != length(sample_names) + 1) {
+  stop("Unexpected OTU-table structure: data columns do not match the header.")
+}
+
+otu_ids <- make.unique(as.character(otu_rows[[1]]))
+otu <- otu_rows[-1]
+names(otu) <- sample_names
+otu[] <- lapply(otu, function(x) as.numeric(as.character(x)))
+rownames(otu) <- otu_ids
+
+if (anyNA(otu)) stop("The OTU table contains missing or non-numeric values.")
+if (any(as.matrix(otu) < 0)) stop("The OTU table contains negative values.")
+
+# Retain primer pairs 1--9 only. Pair 10 was lost for technical reasons in the
+# primer experiment; all PC samples and both PA10/PB10 are therefore excluded
+# here and cannot enter any downstream analysis.
+sample_keep <- grep("^(PA|PB)[0-9]+$", names(otu), value = TRUE)
+sample_keep <- sample_keep[
+  readr::parse_number(sample_keep) %in% 1:9
+]
+if (!length(sample_keep)) stop("No PA or PB samples were detected.")
+
+community <- t(as.matrix(otu[, sample_keep, drop = FALSE]))
+storage.mode(community) <- "numeric"
+community <- community[, colSums(community) > 0, drop = FALSE]
+if (any(rowSums(community) == 0)) stop("At least one sample has zero total reads.")
+
+metadata <- data.frame(
+  Sample = rownames(community),
+  Technique = factor(
+    substr(rownames(community), 1, 2),
+    levels = c("PA", "PB"),
+    labels = primer_levels
+  ),
+  row.names = rownames(community),
+  check.names = FALSE
+)
+
+metadata$Control <- FALSE
+metadata$Group <- factor(
+  as.character(metadata$Technique),
+  levels = primer_levels
+)
+
+# Natural sample order for sample-level plots: PA1...PA9, PB1...PB9.
+sample_prefix <- substr(metadata$Sample, 1, 2)
+sample_number <- suppressWarnings(as.numeric(sub("^[A-Z]+", "", metadata$Sample)))
+metadata$Pair <- factor(sample_number)
+sample_order <- metadata$Sample[
+  order(match(sample_prefix, c("PA", "PB")), is.na(sample_number), sample_number)
+]
+
+taxonomy <- read_excel(taxonomy_file) |>
+  mutate(id = as.character(id)) |>
+  filter(!is.na(id), id != "") |>
+  distinct(id, .keep_all = TRUE) |>
+  mutate(
+    across(
+      c(phylum, class, order, family, genus, species),
+      ~ ifelse(is.na(.x), NA_character_, trimws(as.character(.x)))
+    )
+  )
+
+# Morphology-based mesofauna whitelist. The categories occur at different
+# taxonomic ranks, so both class and order must be checked. Psocodea is retained
+# as the current name corresponding to the older category Psocoptera.
+acari_order_targets <- c(
+  # Alternative ranks/names used by different reference databases
+  "Acari", "Acariformes", "Parasitiformes",
+  "Mesostigmata", "Sarcoptiformes", "Trombidiformes",
+  "Ixodida", "Opilioacarida", "Holothyrida"
+)
+
+# Summarise raw primer performance before presence--absence conversion and
+# before applying the morphology-based taxonomic filter. BF3BF2 and Degen are
+# compared using the same nine biological samples.
+primer_samples <- lapply(primer_levels, function(primer) {
+  metadata$Sample[
+    !metadata$Control & as.character(metadata$Technique) == primer
+  ]
+})
+names(primer_samples) <- primer_levels
+
+if (any(lengths(primer_samples) != 9)) {
+  warning(
+    "The raw primer summary does not contain exactly nine non-control samples ",
+    "for every primer: ",
+    paste(names(primer_samples), lengths(primer_samples), collapse = ", ")
+  )
+}
+
+# Align the available taxonomy with every OTU in the raw community matrix.
+# OTUs absent from the taxonomy workbook remain unassigned.
+raw_taxonomy <- data.frame(
+  id = colnames(community),
+  stringsAsFactors = FALSE
+) |>
+  left_join(
+    taxonomy |> select(id, phylum, class, order),
+    by = "id"
+  ) |>
+  mutate(
+    Is_arthropod = !is.na(phylum) & phylum == "Arthropoda",
+    Is_acari = (!is.na(class) & class == "Acari") |
+      (!is.na(order) & order %in% acari_order_targets),
+    Is_collembola = !is.na(class) & class == "Collembola"
+  )
+
+primer_otu_sets <- lapply(primer_levels, function(primer) {
+  counts <- colSums(community[primer_samples[[primer]], , drop = FALSE])
+  names(counts)[counts > 0]
+})
+names(primer_otu_sets) <- primer_levels
+
+primer_membership <- data.frame(
+  OTU = Reduce(union, primer_otu_sets),
+  stringsAsFactors = FALSE
+)
+for (primer in primer_levels) {
+  primer_membership[[primer]] <- primer_membership$OTU %in%
+    primer_otu_sets[[primer]]
+}
+
+primer_raw_summary <- lapply(primer_levels, function(primer) {
+  counts <- colSums(community[primer_samples[[primer]], , drop = FALSE])
+  total_reads <- sum(counts)
+
+  data.frame(
+    Primer = primer,
+    Samples = length(primer_samples[[primer]]),
+    Total_reads = total_reads,
+    Detected_ASVs_OTUs = sum(counts > 0),
+    Percent_arthropod_reads = 100 * sum(counts[raw_taxonomy$Is_arthropod]) / total_reads,
+    Percent_Acari_reads = 100 * sum(counts[raw_taxonomy$Is_acari]) / total_reads,
+    Percent_Collembola_reads = 100 * sum(counts[raw_taxonomy$Is_collembola]) / total_reads,
+    Percent_Acari_or_Collembola_reads = 100 * sum(
+      counts[raw_taxonomy$Is_acari | raw_taxonomy$Is_collembola]
+    ) / total_reads
+  )
+}) |>
+  bind_rows()
+
+primer_pairs <- combn(primer_levels, 2, simplify = FALSE)
+primer_pairwise_overlap <- lapply(primer_pairs, function(pair) {
+  set_1 <- primer_otu_sets[[pair[1]]]
+  set_2 <- primer_otu_sets[[pair[2]]]
+  shared <- intersect(set_1, set_2)
+  union_set <- union(set_1, set_2)
+
+  data.frame(
+    Primer_1 = pair[1],
+    Primer_2 = pair[2],
+    Shared_OTUs = length(shared),
+    Unique_to_primer_1 = length(setdiff(set_1, set_2)),
+    Unique_to_primer_2 = length(setdiff(set_2, set_1)),
+    Union_OTUs = length(union_set),
+    Jaccard_overlap_percent = 100 * length(shared) / length(union_set)
+  )
+}) |>
+  bind_rows()
+
+primer_all_overlap <- data.frame(
+  Comparison = paste(primer_levels, collapse = " & "),
+  Shared_OTUs = length(Reduce(intersect, primer_otu_sets)),
+  Union_OTUs = length(Reduce(union, primer_otu_sets)),
+  Jaccard_overlap_percent = 100 *
+    length(Reduce(intersect, primer_otu_sets)) /
+    length(Reduce(union, primer_otu_sets))
+)
+
+knitr::kable(
+  primer_raw_summary,
+  digits = 2,
+  caption = paste(
+    "Raw, unfiltered primer performance (nine matched non-control samples;",
+    "percentages use total reads as the denominator and count only",
+    "taxonomically confirmed groups)"
+  )
+)
+knitr::kable(
+  primer_pairwise_overlap,
+  digits = 2,
+  caption = "Pairwise overlap of detected raw OTUs between primer sets"
+)
+knitr::kable(
+  primer_all_overlap,
+  digits = 2,
+  caption = "Overlap across all evaluated primer sets"
+)
+
+# Convert read counts to presence (1) and absence (0) only after reporting the
+# raw, unfiltered primer metrics above. The morphology filter follows below.
+community_binary_all <- decostand(community, method = "pa")
+
+# Sample-level morphological support for Diptera. Read the morphology data here
+# so that this section is self-contained. Core and Falcon
+# morphological observations are pooled within each biological pair because the
+# corresponding material was pooled for the primer experiment. A Diptera OTU is
+# eligible only when it is detected by either primer in a pair in which at least
+# one larva was recorded in Core or Falcon. This rule is defined without
+# reference to which primer detected the OTU.
+primer_morphology_data <- read.delim(
+  "JBFL_Microarthropods_Sampling.txt",
+  header = TRUE,
+  stringsAsFactors = FALSE,
+  check.names = FALSE
+)
+
+stopifnot(all(c("METHOD", "PAIR_ID", "Larvae") %in%
+  names(primer_morphology_data)))
+
+larvae_supported_pairs <- primer_morphology_data |>
+  dplyr::filter(
+    as.character(METHOD) %in% c("Core", "Falcon"),
+    Larvae > 0
+  ) |>
+  dplyr::transmute(
+    Pair = readr::parse_number(as.character(PAIR_ID))
+  ) |>
+  dplyr::distinct(Pair) |>
+  dplyr::pull(Pair)
+
+if (!length(larvae_supported_pairs)) {
+  stop(
+    "No Core or Falcon sampling pairs contain morphologically recorded larvae."
+  )
+}
+
+diptera_candidate_ids <- intersect(
+  colnames(community_binary_all),
+  taxonomy |>
+    dplyr::filter(order == "Diptera") |>
+    dplyr::pull(id)
+)
+
+diptera_detection_audit <- data.frame(
+  Sample = rownames(community_binary_all),
+  community_binary_all[, diptera_candidate_ids, drop = FALSE],
+  row.names = NULL,
+  check.names = FALSE
+) |>
+  tidyr::pivot_longer(
+    cols = -Sample,
+    names_to = "id",
+    values_to = "Detected"
+  ) |>
+  dplyr::mutate(
+    Pair = readr::parse_number(Sample),
+    Larvae_morphologically_recorded = Pair %in% larvae_supported_pairs
+  ) |>
+  dplyr::filter(Detected > 0) |>
+  dplyr::left_join(
+    taxonomy |>
+      dplyr::select(id, class, order, family, genus, species),
+    by = "id"
+  )
+
+diptera_supported_ids <- diptera_detection_audit |>
+  dplyr::filter(Larvae_morphologically_recorded) |>
+  dplyr::distinct(id) |>
+  dplyr::pull(id)
+
+morphology_group_levels <- c(
+  "Acari", "Arachnida (order unidentified)", "Araneae", "Coleoptera",
+  "Collembola", "Diptera", "Diplopoda",
+  "Hemiptera", "Hymenoptera", "Isopoda", "Larvae", "Opiliones",
+  "Pauropoda", "Protura", "Pseudoscorpiones", "Psocoptera",
+  "Palpigradi", "Symphyla", "Thysanoptera"
+)
+
+mesofauna_taxonomy <- taxonomy |>
+  mutate(
+    Order_unidentified = is.na(order) |
+      trimws(order) == "" |
+      tolower(trimws(order)) %in% c(
+        "unidentified", "unassigned", "unknown", "not assigned", "na"
+    ),
+    Diptera_allowed = order == "Diptera" &
+      id %in% diptera_supported_ids,
+    Morphology_group = case_when(
+      class == "Acari" | order %in% acari_order_targets ~ "Acari",
+      class == "Arachnida" & Order_unidentified ~
+        "Arachnida (order unidentified)",
+      order == "Araneae" ~ "Araneae",
+      order == "Coleoptera" ~ "Coleoptera",
+      class == "Collembola" ~ "Collembola",
+      Diptera_allowed ~ "Diptera",
+      class == "Diplopoda" ~ "Diplopoda",
+      order == "Hemiptera" ~ "Hemiptera",
+      order == "Hymenoptera" ~ "Hymenoptera",
+      order == "Isopoda" ~ "Isopoda",
+      order == "Opiliones" ~ "Opiliones",
+      class == "Pauropoda" ~ "Pauropoda",
+      class == "Protura" ~ "Protura",
+      order == "Pseudoscorpiones" ~ "Pseudoscorpiones",
+      order %in% c("Psocoptera", "Psocodea") ~ "Psocoptera",
+      order == "Palpigradi" ~ "Palpigradi",
+      class == "Symphyla" ~ "Symphyla",
+      order == "Thysanoptera" ~ "Thysanoptera",
+      TRUE ~ NA_character_
+    ),
+    Keep_mesofauna = !is.na(Morphology_group),
+    Morphology_group = factor(
+      Morphology_group,
+      levels = morphology_group_levels
+    )
+  ) |>
+  filter(Keep_mesofauna)
+
+# Detailed audit of every molecular Diptera detection and the independent,
+# pooled Core + Falcon morphological evidence used to retain or exclude its OTU.
+diptera_filter_audit <- diptera_detection_audit |>
+  dplyr::mutate(
+    Retained_by_filter = id %in% mesofauna_taxonomy$id,
+    Filter_reason = dplyr::case_when(
+      !Larvae_morphologically_recorded ~
+        "Excluded: no larva recorded in corresponding Core/Falcon pair",
+      Retained_by_filter ~
+        "Retained: pooled Core/Falcon pair-level larval support",
+      TRUE ~ "Excluded"
+    )
+  ) |>
+  dplyr::arrange(id, Pair, Sample)
+
+diptera_filter_audit
+
+mesofauna_ids <- intersect(colnames(community_binary_all), mesofauna_taxonomy$id)
+
+if (!length(mesofauna_ids)) {
+  stop("The morphology-based filter retained no OTUs. Check the taxonomy labels.")
+}
+
+# Taxonomy table corresponding exactly to the OTUs entering the analytical
+# community matrix. The broader whitelist can contain eligible taxonomy records
+# that are absent from the retained non-control samples.
+mesofauna_taxonomy_final <- mesofauna_taxonomy |>
+  dplyr::filter(id %in% mesofauna_ids)
+
+# Audit the unidentified-Arachnida and morphology-supported Diptera categories.
+# v4: computed from mesofauna_taxonomy_final (OTUs present in the analysed
+# samples) rather than from the full whitelist, so that Tables S4a, S4b and S4c
+# all describe the same set of retained OTUs.
+new_filter_category_summary <- mesofauna_taxonomy_final |>
+  dplyr::filter(
+    Morphology_group %in% c(
+      "Arachnida (order unidentified)",
+      "Diptera"
+    )
+  ) |>
+  dplyr::count(
+    Morphology_group,
+    class,
+    order,
+    family,
+    name = "Retained_OTUs"
+  )
+
+new_filter_category_summary
+
+# All downstream analyses use only OTUs matching the morphology-based list.
+community_binary <- community_binary_all[, mesofauna_ids, drop = FALSE]
+
+# Filtered OTU sets used by all downstream primer-overlap visualisations.
+# Detections are pooled across the nine matched non-control samples for each
+# primer only after presence--absence conversion and mesofauna filtering.
+filtered_primer_otu_sets <- lapply(primer_levels, function(primer) {
+  sample_ids <- primer_samples[[primer]]
+  primer_presence <- colSums(
+    community_binary[sample_ids, , drop = FALSE]
+  )
+  names(primer_presence)[primer_presence > 0]
+})
+names(filtered_primer_otu_sets) <- primer_levels
+
+filtered_primer_membership <- data.frame(
+  OTU = Reduce(union, filtered_primer_otu_sets),
+  stringsAsFactors = FALSE
+)
+for (primer in primer_levels) {
+  filtered_primer_membership[[primer]] <- filtered_primer_membership$OTU %in%
+    filtered_primer_otu_sets[[primer]]
+}
+
+# Taxonomic identities associated with each region of the filtered Venn
+# diagram. Missing ranks are retained explicitly as Unidentified.
+venn_otu_taxonomy <- filtered_primer_membership |>
+  mutate(
+    Venn_group = case_when(
+      .data[["BF3BF2"]] & .data[["Degen"]] ~ "Both primers",
+      .data[["Degen"]] ~ "Exclusive Degen",
+      .data[["BF3BF2"]] ~ "Exclusive BF3BF2",
+      TRUE ~ NA_character_
+    )
+  ) |>
+  left_join(
+    mesofauna_taxonomy |>
+      transmute(
+        OTU = id,
+        Morphology_group = as.character(Morphology_group),
+        phylum,
+        class,
+        order,
+        family,
+        genus,
+        species
+      ),
+    by = "OTU"
+  ) |>
+  mutate(
+    across(
+      c(Morphology_group, phylum, class, order, family, genus, species),
+      ~ ifelse(
+        is.na(.x) | trimws(as.character(.x)) == "",
+        "Unidentified",
+        as.character(.x)
+      )
+    ),
+    Venn_group = factor(
+      Venn_group,
+      levels = c("Exclusive Degen", "Both primers", "Exclusive BF3BF2")
+    )
+  )
+
+venn_taxonomy_list <- venn_otu_taxonomy |>
+  group_by(
+    Venn_group,
+    Morphology_group,
+    phylum,
+    class,
+    order,
+    family,
+    genus,
+    species
+  ) |>
+  summarise(
+    OTU_count = n_distinct(OTU),
+    OTU_IDs = paste(sort(unique(OTU)), collapse = ", "),
+    .groups = "drop"
+  ) |>
+  arrange(Venn_group, Morphology_group, order, family, genus, species)
+
+# Supplementary species-level list for the three regions of the filtered Venn.
+# OTUs without a species assignment remain explicitly labelled Unidentified.
+venn_species_list <- venn_otu_taxonomy |>
+  group_by(Venn_group, Morphology_group, species) |>
+  summarise(
+    OTU_count = n_distinct(OTU),
+    OTU_IDs = paste(sort(unique(OTU)), collapse = ", "),
+    .groups = "drop"
+  ) |>
+  arrange(Venn_group, Morphology_group, species)
+
+# For species-level Venn entries represented by more than one distinct OTU,
+# report the incidence of every constituent OTU for each primer. Incidence is
+# the number of the nine matched samples in which that OTU was detected.
+multi_otu_species <- venn_species_list |>
+  filter(OTU_count > 1) |>
+  select(Venn_group, Morphology_group, species, Species_OTU_count = OTU_count)
+
+otu_primer_incidence <- data.frame(
+  Sample = rownames(community_binary),
+  community_binary,
+  row.names = NULL,
+  check.names = FALSE
+) |>
+  pivot_longer(
+    cols = -Sample,
+    names_to = "OTU",
+    values_to = "Presence"
+  ) |>
+  filter(Presence == 1) |>
+  left_join(
+    metadata |>
+      transmute(Sample, Primer = as.character(Technique)),
+    by = "Sample"
+  ) |>
+  group_by(OTU, Primer) |>
+  summarise(
+    Incidence = n_distinct(Sample),
+    Samples = paste(sort(unique(Sample)), collapse = ", "),
+    .groups = "drop"
+  ) |>
+  tidyr::complete(
+    OTU = colnames(community_binary),
+    Primer = primer_levels,
+    fill = list(Incidence = 0L, Samples = "")
+  ) |>
+  pivot_wider(
+    names_from = Primer,
+    values_from = c(Incidence, Samples),
+    names_glue = "{.value}_{Primer}"
+  )
+
+multi_otu_species_incidence <- venn_otu_taxonomy |>
+  inner_join(
+    multi_otu_species,
+    by = c("Venn_group", "Morphology_group", "species")
+  ) |>
+  left_join(otu_primer_incidence, by = "OTU") |>
+  transmute(
+    Venn_region = as.character(Venn_group),
+    Mesofauna_group = Morphology_group,
+    Species = species,
+    Species_OTU_count,
+    OTU,
+    Detected_by = case_when(
+      Incidence_BF3BF2 > 0 & Incidence_Degen > 0 ~ "Both primers",
+      Incidence_BF3BF2 > 0 ~ "BF3BF2",
+      Incidence_Degen > 0 ~ "Degen",
+      TRUE ~ "Not detected"
+    ),
+    Incidence_BF3BF2,
+    Incidence_Degen,
+    Samples_BF3BF2,
+    Samples_Degen
+  ) |>
+  arrange(Venn_region, Mesofauna_group, Species, OTU)
+
+mesofauna_filter_summary <- data.frame(
+  OTUs_before_filter = ncol(community_binary_all),
+  OTUs_after_filter = ncol(community_binary),
+  OTUs_removed = ncol(community_binary_all) - ncol(community_binary)
+)
+
+sample_summary <- metadata |>
+  dplyr::count(Group, Control, name = "Samples")
+
+taxonomic_coverage <- data.frame(
+  Mesofauna_OTUs = ncol(community_binary),
+  Mesofauna_OTUs_with_taxonomy_record = sum(
+    colnames(community_binary) %in% taxonomy$id
+  )
+)
+
+knitr::kable(sample_summary, caption = "Samples retained for the comparison")
+knitr::kable(
+  mesofauna_filter_summary,
+  caption = "Effect of the morphology-based mesofauna filter"
+)
+knitr::kable(taxonomic_coverage, caption = "Taxonomic identification coverage")
+```
+
+The morphology category `Larvae` is not used as a molecular filter because the
+taxonomy table identifies taxa but does not encode specimen life stage. An OTU
+cannot therefore be classified as larval or adult from these fields alone.
+Unmatched OTUs are excluded because their membership in the morphology list
+cannot be demonstrated. Missing family or genus values within retained
+mesofauna OTUs remain labelled `Unidentified` in the taxonomic plots.
+
+## 2.3 Analysis and output settings
+
+```{r primer-output-settings}
+primer_output <- file.path("results", "Primer_comparison")
+primer_figures <- file.path(primer_output, "figures")
+primer_tables <- file.path(primer_output, "tables")
+primer_models <- file.path(primer_output, "models")
+
+dir.create(primer_figures, recursive = TRUE, showWarnings = FALSE)
+dir.create(primer_tables, recursive = TRUE, showWarnings = FALSE)
+dir.create(primer_models, recursive = TRUE, showWarnings = FALSE)
+
+primer_publication_theme <- theme_classic(base_size = 10) +
+  theme(
+    panel.grid.minor = element_blank(),
+    strip.text = element_text(face = "bold"),
+    legend.position = "bottom",
+    plot.margin = margin(6, 8, 6, 6)
+  )
+
+save_primer_figure <- function(plot, filename, width_mm, height_mm) {
+  ggsave(
+    file.path(primer_figures, paste0(filename, ".pdf")), plot,
+    width = width_mm, height = height_mm, units = "mm",
+    device = cairo_pdf, bg = "white", limitsize = FALSE
+  )
+  ggsave(
+    file.path(primer_figures, paste0(filename, ".svg")), plot,
+    width = width_mm, height = height_mm, units = "mm",
+    device = grDevices::svg, bg = "white", limitsize = FALSE
+  )
+  ggsave(
+    file.path(primer_figures, paste0(filename, ".tiff")), plot,
+    width = width_mm, height = height_mm, units = "mm",
+    device = "tiff", dpi = 600, compression = "lzw",
+    bg = "white", limitsize = FALSE
+  )
+}
+
+save_primer_table <- function(data, filename, caption) {
+  write.csv(
+    data, file.path(primer_tables, paste0(filename, ".csv")),
+    row.names = FALSE, na = ""
+  )
+  html_table <- knitr::kable(
+    data, format = "html", caption = caption, escape = TRUE
+  )
+  writeLines(
+    c(
+      "<!doctype html>",
+      "<html><head><meta charset='utf-8'></head><body>",
+      html_table,
+      "</body></html>"
+    ),
+    file.path(primer_tables, paste0(filename, ".html")),
+    useBytes = TRUE
+  )
+}
+
+format_estimate_ci <- function(estimate, lower, upper, digits = 2) {
+  sprintf(
+    paste0("%.", digits, "f (95%% CI %.", digits, "f–%.", digits, "f)"),
+    estimate, lower, upper
+  )
+}
+
+# Save the tables created during data import and taxonomic filtering here,
+# immediately after the Section 2 output folders become available.
+community_binary_output <- data.frame(
+  Sample = rownames(community_binary), community_binary,
+  row.names = NULL, check.names = FALSE
+)
+write.csv(community_binary_output,
+  file.path(primer_tables, "otu_presence_absence_matrix.csv"), row.names = FALSE)
+write.csv(mesofauna_taxonomy_final,
+  file.path(primer_tables, "mesofauna_taxonomy_whitelist_matches.csv"), row.names = FALSE)
+write.csv(mesofauna_filter_summary,
+  file.path(primer_tables, "mesofauna_filter_summary.csv"), row.names = FALSE)
+write.csv(new_filter_category_summary,
+  file.path(
+    primer_tables,
+    "morphology_filter_Arachnida_unidentified_and_Diptera_audit.csv"
+  ),
+  row.names = FALSE)
+write.csv(
+  diptera_filter_audit,
+  file.path(
+    primer_tables,
+    "morphology_filter_Diptera_sample_level_audit.csv"
+  ),
+  row.names = FALSE
+)
+write.csv(primer_raw_summary,
+  file.path(primer_tables, "raw_primer_performance_summary.csv"), row.names = FALSE)
+write.csv(primer_pairwise_overlap,
+  file.path(primer_tables, "raw_primer_pairwise_otu_overlap.csv"), row.names = FALSE)
+write.csv(primer_all_overlap,
+  file.path(primer_tables, "raw_primer_all_set_otu_overlap.csv"), row.names = FALSE)
+write.csv(primer_membership,
+  file.path(primer_tables, "raw_primer_otu_membership.csv"), row.names = FALSE)
+```
+
+## 2.4 Hill-number diversity and rarefaction/extrapolation
+
+This incidence-based analysis is performed after presence--absence conversion
+and mesofauna filtering. Each primer is treated as one assemblage, and its nine
+matched biological samples are the repeated sampling units. This is the
+appropriate iNEXT incidence-raw structure: individual samples cannot be
+analysed separately for coverage or extrapolation because each would contain
+only one incidence sampling unit.
+
+Hill numbers are estimated at q = 0 (richness), q = 1 (the exponential of
+Shannon entropy), and q = 2 (the inverse Simpson concentration). Curves are
+interpolated below nine sampling units and extrapolated to 18 sampling units,
+twice the observed sampling effort. Uncertainty is estimated with 100 bootstrap
+replicates and 95% confidence intervals.
+
+```{r primer-inext-analysis}
+inext_metadata <- metadata |>
+  filter(!Control) |>
+  mutate(Pair = as.integer(sub("^[A-Z]+", "", Sample)))
+
+inext_pair_check <- inext_metadata |>
+  dplyr::count(Pair, name = "Primers_present")
+if (any(inext_pair_check$Primers_present != length(primer_levels))) {
+  stop("The iNEXT comparison requires both primers at every sampling point.")
+}
+
+# Species-by-sampling-unit matrices, one matrix for each primer assemblage.
+inext_incidence <- lapply(primer_levels, function(primer) {
+  sample_ids <- inext_metadata$Sample[
+    as.character(inext_metadata$Technique) == primer
+  ]
+  incidence_matrix <- t(
+    community_binary[sample_ids, , drop = FALSE]
+  )
+  incidence_matrix[rowSums(incidence_matrix) > 0, , drop = FALSE]
+})
+names(inext_incidence) <- primer_levels
+
+if (any(vapply(inext_incidence, ncol, integer(1)) < 2)) {
+  stop("iNEXT incidence analysis requires at least two sampling units per primer.")
+}
+if (any(vapply(inext_incidence, nrow, integer(1)) == 0)) {
+  stop("At least one primer has no mesofauna OTUs for the iNEXT analysis.")
+}
+
+inext_nboot <- 100
+inext_endpoint <- 2 * max(vapply(inext_incidence, ncol, integer(1)))
+
+set.seed(20260714)
+inext_result <- iNEXT::iNEXT(
+  inext_incidence,
+  q = c(0, 1, 2),
+  datatype = "incidence_raw",
+  endpoint = inext_endpoint,
+  knots = 40,
+  se = TRUE,
+  conf = 0.95,
+  nboot = inext_nboot
+)
+
+inext_data_info <- inext_result$DataInfo
+inext_size_curve <- inext_result$iNextEst$size_based
+inext_coverage_curve <- inext_result$iNextEst$coverage_based
+inext_asymptotic <- inext_result$AsyEst
+
+# Hill-number estimates at the observed reference size (nine sampling units).
+set.seed(20260714)
+inext_reference_diversity <- iNEXT::estimateD(
+  inext_incidence,
+  q = c(0, 1, 2),
+  datatype = "incidence_raw",
+  base = "size",
+  level = min(vapply(inext_incidence, ncol, integer(1))),
+  nboot = inext_nboot,
+  conf = 0.95
+)
+
+# Fair comparison at the largest common coverage supported after extrapolation
+# to twice the reference sample size.
+set.seed(20260714)
+inext_coverage_standardized <- iNEXT::estimateD(
+  inext_incidence,
+  q = c(0, 1, 2),
+  datatype = "incidence_raw",
+  base = "coverage",
+  level = NULL,
+  nboot = inext_nboot,
+  conf = 0.95
+)
+
+# Per-sample observed Hill numbers. With presence--absence data, every detected
+# OTU has equal weight, so q = 0, 1, and 2 are mathematically equal to richness.
+inext_sample_matrix <- community_binary[
+  inext_metadata$Sample,
+  ,
+  drop = FALSE
+]
+inext_sample_richness <- rowSums(inext_sample_matrix)
+hill_by_sample <- inext_metadata |>
+  transmute(
+    Sample,
+    Pair,
+    Technique,
+    Hill_q0 = inext_sample_richness,
+    Hill_q1 = ifelse(
+      inext_sample_richness > 0,
+      exp(vegan::diversity(inext_sample_matrix, index = "shannon")),
+      NA_real_
+    ),
+    Hill_q2 = ifelse(
+      inext_sample_richness > 0,
+      1 / rowSums(
+        (inext_sample_matrix / inext_sample_richness)^2
+      ),
+      NA_real_
+    )
+  )
+
+knitr::kable(
+  hill_by_sample,
+  digits = 3,
+  caption = "Observed Hill-number diversity by sample after mesofauna filtering"
+)
+knitr::kable(
+  inext_data_info,
+  digits = 3,
+  caption = "iNEXT incidence data and estimated sample coverage"
+)
+knitr::kable(
+  inext_reference_diversity,
+  digits = 3,
+  caption = "Hill-number diversity at the observed reference size"
+)
+knitr::kable(
+  inext_coverage_standardized,
+  digits = 3,
+  caption = "Hill-number diversity standardized to common sample coverage"
+)
+knitr::kable(
+  inext_asymptotic,
+  digits = 3,
+  caption = "Asymptotic Hill-number diversity estimates"
+)
+
+write.csv(hill_by_sample,
+  file.path(primer_tables, "inext_hill_numbers_by_sample.csv"), row.names = FALSE)
+write.csv(inext_data_info,
+  file.path(primer_tables, "inext_data_info_and_sample_coverage.csv"), row.names = FALSE)
+write.csv(inext_reference_diversity,
+  file.path(primer_tables, "inext_reference_size_diversity.csv"), row.names = FALSE)
+write.csv(inext_coverage_standardized,
+  file.path(primer_tables, "inext_coverage_standardized_diversity.csv"), row.names = FALSE)
+write.csv(inext_asymptotic,
+  file.path(primer_tables, "inext_asymptotic_diversity.csv"), row.names = FALSE)
+write.csv(inext_size_curve,
+  file.path(primer_tables, "inext_sample_size_curve_estimates.csv"), row.names = FALSE)
+write.csv(inext_coverage_curve,
+  file.path(primer_tables, "inext_coverage_curve_estimates.csv"), row.names = FALSE)
+
+hill_reference_formatted <- inext_reference_diversity |>
+  transmute(
+    Primer = Assemblage,
+    Hill_order = paste0("q", Order.q),
+    Estimate_95_CI = format_estimate_ci(qD, qD.LCL, qD.UCL)
+  ) |>
+  pivot_wider(names_from = Hill_order, values_from = Estimate_95_CI)
+
+paper_hill_table <- inext_data_info |>
+  transmute(
+    Primer = Assemblage, Sampling_units = T, Total_incidences = U,
+    Observed_OTUs = S.obs, Sample_coverage = round(SC, 3)
+  ) |>
+  left_join(hill_reference_formatted, by = "Primer") |>
+  select(Primer, Sampling_units, Total_incidences, Observed_OTUs,
+    Sample_coverage, q0, q1, q2)
+
+coverage_standardized_formatted <- inext_coverage_standardized |>
+  transmute(
+    Primer = Assemblage,
+    Sampling_units_required = round(t, 2),
+    Common_coverage = round(SC, 3),
+    Hill_order = paste0("q", Order.q),
+    Estimate_95_CI = format_estimate_ci(qD, qD.LCL, qD.UCL)
+  ) |>
+  pivot_wider(names_from = Hill_order, values_from = Estimate_95_CI)
+
+save_primer_table(paper_hill_table,
+  "Table_Hill_observed_diversity_and_coverage",
+  "Observed incidence-based Hill diversity and sample coverage with 95% confidence intervals.")
+save_primer_table(coverage_standardized_formatted,
+  "Table_optional_Hill_common_coverage",
+  "Incidence-based Hill diversity standardized to the largest common sample coverage.")
+save_primer_table(inext_asymptotic,
+  "Table_optional_asymptotic_Hill_diversity",
+  "Observed and asymptotic incidence-based Hill-diversity estimates with 95% confidence intervals.")
+```
+
+### Sample-size-based rarefaction and extrapolation
+
+```{r primer-inext-size-curve, fig.height=8}
+inext_size_plot <- iNEXT::ggiNEXT(
+  inext_result,
+  type = 1,
+  se = TRUE,
+  facet.var = "Order.q",
+  color.var = "Assemblage"
+) +
+  labs(
+    title = "Incidence-based rarefaction and extrapolation",
+    subtitle = "Interpolation to lower effort and extrapolation from 9 to 18 sampling units",
+    x = "Number of sampling units",
+    y = "Hill-number diversity"
+  )
+
+inext_size_plot
+save_primer_figure(
+  inext_size_plot + primer_publication_theme,
+  "Figure_optional_Hill_sample_size_RE", 180, 145
+)
+```
+
+### Sample completeness
+
+```{r primer-inext-completeness-curve, fig.height=6.5}
+inext_completeness_plot <- iNEXT::ggiNEXT(
+  inext_result,
+  type = 2,
+  se = TRUE,
+  color.var = "Assemblage"
+) +
+  scale_colour_manual(
+    values = technique_colours,
+    labels = primer_display_labels
+  ) +
+  scale_fill_manual(
+    values = technique_colours,
+    labels = primer_display_labels
+  ) +
+  theme_classic() +
+  labs(
+    title = "Sample completeness by primer",
+    x = "Number of sampling units",
+    y = "Sample coverage"
+  )
+
+inext_completeness_plot
+save_primer_figure(
+  inext_completeness_plot + primer_publication_theme,
+  "Figure_sample_completeness", 120, 95
+)
+```
+
+### Coverage-based rarefaction and extrapolation
+
+```{r primer-inext-coverage-curve, fig.height=8}
+inext_coverage_plot <- iNEXT::ggiNEXT(
+  inext_result,
+  type = 3,
+  se = TRUE,
+  facet.var = "Order.q",
+  color.var = "Assemblage"
+) +
+  scale_colour_manual(
+    values = technique_colours,
+    labels = primer_display_labels
+  ) +
+  scale_fill_manual(
+    values = technique_colours,
+    labels = primer_display_labels
+  ) +
+  theme_classic() +
+  labs(
+    title = "Coverage-based diversity comparison",
+    subtitle = "Confidence-band overlap indicates uncertainty in differences among primers",
+    x = "Sample coverage",
+    y = "Hill-number diversity"
+  )
+
+inext_coverage_plot
+save_primer_figure(
+  inext_coverage_plot + primer_publication_theme,
+  "Figure_Hill_coverage_based_RE", 180, 145
+)
+```
+
+## 2.5 Paired within-sample OTU richness
+
+Within-sample alpha diversity is represented by OTU richness. Shannon and
+Simpson are not calculated at this level because, with presence--absence data,
+they are deterministic transformations of richness. BF3BF2 and Degen are
+compared across nine matched sampling points using a paired Wilcoxon signed-rank
+test.
+
+```{r primer-paired-otu-richness}
+alpha_metadata <- metadata |>
+  filter(!Control) |>
+  mutate(Pair = as.integer(sub("^[A-Z]+", "", Sample)))
+
+community_alpha <- community_binary[alpha_metadata$Sample, , drop = FALSE]
+
+alpha <- alpha_metadata |>
+  mutate(Richness = specnumber(community_alpha)) |>
+  select(Sample, Pair, Technique, Richness)
+
+alpha_summary <- alpha |>
+  group_by(Technique) |>
+  summarise(
+    n = n(),
+    Median = median(Richness),
+    Q1 = quantile(Richness, 0.25),
+    Q3 = quantile(Richness, 0.75),
+    .groups = "drop"
+  )
+
+alpha_wide <- alpha |>
+  select(Pair, Technique, Richness) |>
+  pivot_wider(names_from = Technique, values_from = Richness) |>
+  arrange(Pair)
+
+richness_test <- wilcox.test(
+  alpha_wide[[primer_levels[1]]],
+  alpha_wide[[primer_levels[2]]],
+  paired = TRUE,
+  exact = FALSE
+)
+
+pairwise_results <- data.frame(
+  Index = "Richness",
+  Technique_1 = primer_levels[1],
+  Technique_2 = primer_levels[2],
+  W = unname(richness_test$statistic),
+  p_value = richness_test$p.value,
+  stringsAsFactors = FALSE
+) |>
+  mutate(
+    Significant_0.05 = p_value < 0.05
+  )
+
+richness_test_label <- if (pairwise_results$p_value[[1]] < 0.001) {
+  "italic(p) < 0.001"
+} else {
+  paste0(
+    "italic(p) == ",
+    formatC(pairwise_results$p_value[[1]], format = "f", digits = 3)
+  )
+}
+
+paired_richness_plot <- ggplot(
+  alpha,
+  aes(x = Technique, y = Richness, fill = Technique)
+) +
+  geom_boxplot(width = 0.60, alpha = 0.70, outlier.shape = NA) +
+  geom_line(
+    aes(group = Pair),
+    colour = "grey55",
+    alpha = 0.70,
+    linewidth = 0.55
+  ) +
+  geom_point(shape = 21, size = 2.7, colour = "black") +
+  annotate(
+    "text",
+    x = 1.5,
+    y = Inf,
+    label = richness_test_label,
+    vjust = 1.2,
+    size = 2.5,
+    parse = TRUE
+  ) +
+  scale_fill_manual(values = technique_colours) +
+  scale_y_continuous(
+    breaks = scales::breaks_pretty(),
+    expand = expansion(mult = c(0.05, 0.18))
+  ) +
+  labs(
+    title = "Paired mesofauna OTU richness",
+    x = "Primer set",
+    y = "Detected mesofauna OTUs"
+  ) +
+  guides(fill = "none")
+
+knitr::kable(
+  alpha_summary,
+  digits = 3,
+  caption = "Paired mesofauna OTU-richness summary"
+)
+knitr::kable(
+  pairwise_results,
+  digits = 4,
+  caption = "Paired Wilcoxon signed-rank test for OTU richness"
+)
+
+paired_richness_plot
+
+write.csv(alpha,
+  file.path(primer_tables, "otu_richness_by_sample.csv"), row.names = FALSE)
+write.csv(alpha_summary,
+  file.path(primer_tables, "otu_richness_summary.csv"), row.names = FALSE)
+write.csv(pairwise_results,
+  file.path(primer_tables, "paired_wilcoxon_richness_result.csv"), row.names = FALSE)
+
+paper_richness_table <- alpha_summary |>
+  mutate(Summary = sprintf("%.1f (IQR %.1f–%.1f)", Median, Q1, Q3)) |>
+  select(Technique, Summary) |>
+  pivot_wider(names_from = Technique, values_from = Summary) |>
+  mutate(
+    Metric = "Mesofauna OTU richness",
+    Wilcoxon_W = pairwise_results$W[[1]],
+    p_value = pairwise_results$p_value[[1]]
+  ) |>
+  select(Metric, all_of(primer_levels), Wilcoxon_W, p_value)
+
+save_primer_table(
+  paper_richness_table, "Table_paired_OTU_richness",
+  "Within-sample OTU richness and paired Wilcoxon signed-rank test."
+)
+save_primer_figure(
+  paired_richness_plot + labs(title = NULL) + primer_publication_theme,
+  "Figure_paired_OTU_richness", 90, 85
+)
+
+paired_richness_plot_paper <- paired_richness_plot +
+  labs(title = NULL, subtitle = NULL, x = NULL) +
+  scale_x_discrete(labels = c(BF3BF2 = "BF3/BR2", Degen = "Degen")) +
+  primer_publication_theme +
+  theme(
+    text = element_text(size = 8),
+    axis.title = element_text(size = 8),
+    axis.text = element_text(size = 7),
+    panel.border = element_blank(),
+    axis.line = element_line(colour = "black", linewidth = 0.4),
+    panel.background = element_blank(),
+    plot.background = element_rect(fill = "white", colour = NA),
+    plot.margin = margin(3, 3, 3, 3)
+  )
+save_paper_panel_tiff(
+  paired_richness_plot_paper,
+  "figures1B1"
+)
+```
+
+## 2.6 Taxonomic composition by sample
+
+Taxonomic composition is based on OTU occurrences in the presence--absence
+matrix. Each occurrence represents one OTU detected in one sample. Bars show
+the percentage of all OTU occurrences within each sample. Every retained sample
+is shown for both primers.
+
+Missing or blank assignments at the plotted taxonomic rank are retained as
+`Unidentified`. All identified phyla are displayed. For readability, the 20
+most frequent identified families and genera are shown individually; all
+remaining identified taxa are retained together as `Other identified`.
+
+```{r primer-prepare-taxonomy-composition}
+# Attach taxonomy to every OTU retained by the morphology-based whitelist.
+# Missing assignments at an individual plotted rank are labelled Unidentified.
+otu_taxonomy <- data.frame(
+  id = colnames(community_binary),
+  stringsAsFactors = FALSE,
+  check.names = FALSE
+  ) |>
+  left_join(
+    mesofauna_taxonomy |>
+      select(id, phylum, family, genus, Morphology_group),
+    by = "id"
+  ) |>
+  mutate(
+    across(
+      c(phylum, family, genus),
+      ~ ifelse(
+        is.na(.x) | trimws(as.character(.x)) == "",
+        "Unidentified",
+        as.character(.x)
+      )
+    )
+  )
+
+binary_long <- data.frame(
+  Sample = rownames(community_binary),
+  community_binary,
+  row.names = NULL,
+  check.names = FALSE
+) |>
+  tidyr::pivot_longer(
+    cols = -Sample,
+    names_to = "id",
+    values_to = "Presence"
+  ) |>
+  dplyr::filter(Presence == 1) |>
+  dplyr::left_join(
+    metadata |>
+      dplyr::select(Sample, Technique, Group, Control),
+    by = "Sample"
+  ) |>
+  dplyr::left_join(otu_taxonomy, by = "id") |>
+  dplyr::mutate(
+    dplyr::across(
+      c(phylum, family, genus),
+      ~ dplyr::if_else(
+        is.na(.x) | trimws(as.character(.x)) == "",
+        "Unidentified",
+        as.character(.x)
+      )
+    ),
+    Sample = factor(Sample, levels = sample_order)
+  )
+
+prepare_taxonomy_composition <- function(data, rank, top_n = Inf) {
+  rank_totals <- data |>
+    dplyr::count(Sample, Group, Taxon = .data[[rank]], name = "Detections")
+
+  identified_order <- rank_totals |>
+    filter(Taxon != "Unidentified") |>
+    group_by(Taxon) |>
+    summarise(Total = sum(Detections), .groups = "drop") |>
+    arrange(desc(Total), Taxon)
+
+  if (is.finite(top_n)) {
+    keep_taxa <- head(identified_order$Taxon, top_n)
+  } else {
+    keep_taxa <- identified_order$Taxon
+  }
+
+  result <- rank_totals |>
+    mutate(
+      Taxon = case_when(
+        Taxon == "Unidentified" ~ "Unidentified",
+        Taxon %in% keep_taxa ~ Taxon,
+        TRUE ~ "Other identified"
+      )
+    ) |>
+    group_by(Sample, Group, Taxon) |>
+    summarise(Detections = sum(Detections), .groups = "drop") |>
+    group_by(Sample) |>
+    mutate(Percent = 100 * Detections / sum(Detections)) |>
+    ungroup() |>
+    mutate(Rank = rank)
+
+  taxon_order <- result |>
+    group_by(Taxon) |>
+    summarise(Total = sum(Detections), .groups = "drop") |>
+    arrange(desc(Taxon == "Unidentified"), desc(Total)) |>
+    pull(Taxon)
+
+  result |>
+    mutate(Taxon = factor(Taxon, levels = rev(taxon_order)))
+}
+
+plot_taxonomy_composition <- function(data, rank_label) {
+  ggplot(data, aes(x = Sample, y = Percent, fill = Taxon)) +
+    geom_col(
+      width = 0.72,
+      colour = "white",
+      linewidth = 0.15
+    ) +
+    facet_grid(
+      ~Group,
+      scales = "free_x",
+      space = "free_x",
+      labeller = labeller(Group = primer_display_labels)
+    ) +
+    scale_y_continuous(
+      breaks = seq(0, 100, 20),
+      expand = expansion(mult = c(0, 0)),
+      labels = function(x) paste0(x, "%")
+    ) +
+    coord_cartesian(
+      ylim = c(0, 100),
+      expand = FALSE
+    ) +
+    scale_fill_viridis_d(option = "D", end = 0.92) +
+    labs(
+      title = paste(rank_label, "composition by sample"),
+      subtitle = "Nine matched samples for BF3BR2 and Degen",
+      x = "Sample",
+      y = "OTU composition",
+      fill = rank_label
+    ) +
+    theme_classic() +
+    theme(
+      axis.text.x = element_text(
+        angle = 90,
+        hjust = 1,
+        vjust = 0.5
+      ),
+      panel.spacing.x = unit(1, "lines")
+    )
+}
+
+phylum_composition <- prepare_taxonomy_composition(binary_long, "phylum", Inf)
+family_composition <- prepare_taxonomy_composition(binary_long, "family", 20)
+genus_composition <- prepare_taxonomy_composition(binary_long, "genus", 20)
+```
+
+### Phylum
+
+```{r primer-phylum-composition-plot, fig.height=6.5}
+phylum_plot <- plot_taxonomy_composition(phylum_composition, "Phylum")
+phylum_plot
+write.csv(phylum_composition,
+  file.path(primer_tables, "phylum_composition_by_sample.csv"), row.names = FALSE)
+save_primer_figure(
+  phylum_plot + labs(title = NULL, subtitle = NULL) +
+    primer_publication_theme + theme(legend.position = "right"),
+  "Supplementary_Figure_taxonomy_phylum", 180, 105
+)
+```
+
+### Family
+
+```{r primer-family-composition-plot, fig.height=8}
+family_plot <- plot_taxonomy_composition(family_composition, "Family")
+family_plot
+write.csv(family_composition,
+  file.path(primer_tables, "family_composition_by_sample.csv"), row.names = FALSE)
+save_primer_figure(
+  family_plot + labs(title = NULL, subtitle = NULL) +
+    primer_publication_theme + theme(legend.position = "right", legend.text = element_text(size = 7)),
+  "Supplementary_Figure_taxonomy_family", 180, 145
+)
+```
+
+### Genus
+
+```{r primer-genus-composition-plot, fig.height=8}
+genus_plot <- plot_taxonomy_composition(genus_composition, "Genus")
+genus_plot
+write.csv(genus_composition,
+  file.path(primer_tables, "genus_composition_by_sample.csv"), row.names = FALSE)
+save_primer_figure(
+  genus_plot + labs(title = NULL, subtitle = NULL) +
+    primer_publication_theme + theme(legend.position = "right", legend.text = element_text(size = 7)),
+  "Supplementary_Figure_taxonomy_genus", 180, 145
+)
+```
+
+### Morphology groups: absolute occurrences by technique
+
+Each panel corresponds to one group from the morphology list. Bar heights are
+the absolute number of OTU occurrences across the nine non-control samples for
+each primer. Because BF3BF2 and Degen each contribute nine samples here, their
+absolute totals are directly comparable. Groups not detected by metabarcoding
+are retained with zero counts. `Larvae` is shown as not assignable because life
+stage is not present in the molecular taxonomy fields.
+
+```{r primer-prepare-morphology-group-counts}
+morphology_observed <- binary_long |>
+  filter(!Control) |>
+  mutate(
+    Morphology_group = as.character(Morphology_group),
+    Technique = as.character(Technique)
+  ) |>
+  dplyr::count(Morphology_group, Technique, name = "Absolute_occurrences")
+
+morphology_absolute <- tidyr::expand_grid(
+  Morphology_group = morphology_group_levels,
+  Technique = primer_levels
+) |>
+  left_join(
+    morphology_observed,
+    by = c("Morphology_group", "Technique")
+  ) |>
+  mutate(
+    Absolute_occurrences = replace_na(Absolute_occurrences, 0L),
+    Absolute_occurrences = ifelse(
+      Morphology_group == "Larvae",
+      NA,
+      Absolute_occurrences
+    ),
+    Morphology_group = factor(
+      Morphology_group,
+      levels = morphology_group_levels
+    ),
+    Technique = factor(Technique, levels = primer_levels)
+  )
+
+larvae_annotation <- data.frame(
+  Morphology_group = factor("Larvae", levels = morphology_group_levels),
+  x = 2,
+  y = 0.5,
+  label = "Life stage\nnot available"
+)
+```
+
+```{r primer-morphology-group-absolute-plot, fig.width=12, fig.height=11}
+morphology_absolute_plot <- ggplot(
+  morphology_absolute,
+  aes(x = Technique, y = Absolute_occurrences, fill = Technique)
+) +
+  geom_col(width = 0.68, na.rm = TRUE) +
+  geom_text(
+    data = morphology_absolute |>
+      dplyr::filter(!is.na(Absolute_occurrences)),
+    aes(label = Absolute_occurrences),
+    vjust = -0.25,
+    size = 3
+  ) +
+  geom_text(
+    data = larvae_annotation,
+    aes(x = x, y = y, label = label),
+    inherit.aes = FALSE,
+    size = 3.2
+  ) +
+  facet_wrap(
+    ~Morphology_group,
+    scales = "free_y",
+    ncol = 4,
+    drop = FALSE,
+    labeller = labeller(
+      Morphology_group = as_labeller(c(
+        "Arachnida (order unidentified)" =
+          "Arachnida\n(order unidentified)"
+      ))
+    )
+  ) +
+  scale_fill_manual(values = technique_colours[primer_levels]) +
+  scale_x_discrete(labels = primer_display_labels) +
+  scale_y_continuous(
+    expand = expansion(mult = c(0, 0.16)),
+    breaks = scales::breaks_pretty()
+  ) +
+  labs(
+    title = "Absolute mesofauna OTU occurrences by morphology group",
+    subtitle = "Nine matched samples per primer",
+    x = "Primer",
+    y = "Absolute OTU occurrences"
+  ) +
+  guides(fill = "none") +
+  theme(strip.text = element_text(size = 9, face = "bold"))
+
+morphology_absolute_plot
+write.csv(morphology_absolute,
+  file.path(primer_tables, "morphology_groups_absolute_by_technique.csv"), row.names = FALSE)
+save_primer_figure(
+  morphology_absolute_plot + labs(title = NULL, subtitle = NULL) +
+    primer_publication_theme + theme(strip.text = element_text(size = 8, face = "bold")),
+  "Supplementary_Figure_absolute_mesofauna_groups", 180, 190
+)
+```
+
+### Paired samples: morphology groups detected by each primer
+
+Samples with the same number represent the same biological sample processed
+with primers BF3BF2 and Degen. The following heatmap therefore compares primers
+within each biological sample. Each cell is the absolute number of OTUs from a
+morphology group detected by that primer. A morphology group is displayed in a
+sample panel only when at least one of its two primers detected it.
+
+```{r primer-prepare-paired-sample-taxonomy}
+paired_morphology_observed <- binary_long |>
+  filter(!Control, !is.na(Morphology_group)) |>
+  mutate(
+    Sample = as.character(Sample),
+    Pair = suppressWarnings(as.integer(sub("^[A-Z]+", "", Sample))),
+    Technique = as.character(Technique),
+    Morphology_group = as.character(Morphology_group)
+  ) |>
+  filter(Pair %in% 1:9) |>
+  dplyr::count(Pair, Technique, Morphology_group, name = "Absolute_OTUs")
+
+# Build both primer cells only for groups observed in that paired sample.
+paired_detected_groups <- paired_morphology_observed |>
+  distinct(Pair, Morphology_group)
+
+paired_taxonomy <- tidyr::crossing(
+  paired_detected_groups,
+  Technique = primer_levels
+) |>
+  left_join(
+    paired_morphology_observed,
+    by = c("Pair", "Technique", "Morphology_group")
+  ) |>
+  mutate(
+    Absolute_OTUs = replace_na(Absolute_OTUs, 0L),
+    Pair_label = factor(
+      paste("Sample", Pair),
+      levels = paste("Sample", 1:9)
+    ),
+    Technique = factor(Technique, levels = primer_levels),
+    Morphology_group = factor(
+      Morphology_group,
+      levels = rev(morphology_group_levels)
+    ),
+    Text_colour = ifelse(
+      Absolute_OTUs >= 0.55 * max(Absolute_OTUs),
+      "white",
+      "black"
+    )
+  )
+```
+
+```{r primer-paired-sample-taxonomy-heatmap, fig.width=12, fig.height=13}
+paired_sample_taxonomy_plot <- ggplot(
+  paired_taxonomy,
+  aes(x = Technique, y = Morphology_group, fill = Absolute_OTUs)
+) +
+  geom_tile(colour = "white", linewidth = 0.4) +
+  geom_text(
+    aes(
+      label = ifelse(Absolute_OTUs > 0, Absolute_OTUs, ""),
+      colour = Text_colour
+    ),
+    size = 3.2,
+    fontface = "bold"
+  ) +
+  facet_wrap(~Pair_label, ncol = 3, scales = "free_y") +
+  scale_fill_gradient(
+    low = "#F7FBFF",
+    high = "#08519C",
+    breaks = scales::breaks_pretty()
+  ) +
+  scale_colour_identity() +
+  labs(
+    title = "Mesofauna detected by each primer within paired samples",
+    subtitle = "Absolute OTU counts; only groups detected within each sample are shown",
+    x = "Primer",
+    y = "Morphology group",
+    fill = "OTUs"
+  ) +
+  theme(
+    panel.grid = element_blank(),
+    strip.text = element_text(face = "bold"),
+    axis.text.y = element_text(size = 8)
+  )
+
+paired_sample_taxonomy_plot
+write.csv(
+  paired_taxonomy |> select(-Text_colour),
+  file.path(primer_tables, "paired_sample_morphology_absolute_counts.csv"),
+  row.names = FALSE
+)
+save_primer_figure(
+  paired_sample_taxonomy_plot + labs(title = NULL, subtitle = NULL) +
+    primer_publication_theme +
+    theme(panel.grid = element_blank(), axis.text.y = element_text(size = 7),
+      legend.position = "right"),
+  "Figure_mesofauna_by_primer_and_paired_sample", 180, 200
+)
+```
+
+## 2.7 NMDS and PERMANOVA
+
+Community composition is analysed from the presence--absence matrix using
+binary Jaccard dissimilarity. Jaccard distance compares shared and unshared OTU
+occurrences without using read abundance. The PERMANOVA includes sampling point
+as a blocking factor and restricts permutations within each matched BF3BF2--Degen
+pair. The NMDS displays every retained BF3BF2 and Degen sample that contains at
+least one OTU after the mesofauna filter. Samples with zero retained OTUs cannot
+have Jaccard distances and are listed and excluded from NMDS, PERMANOVA, and the
+dispersion check.
+
+```{r primer-nmds-permanova}
+ordination_richness <- rowSums(community_binary)
+ordination_excluded_ids <- rownames(community_binary)[
+  ordination_richness == 0
+]
+ordination_excluded_samples <- data.frame(
+  Sample = ordination_excluded_ids,
+  Reason = rep(
+    "Zero OTUs after morphology-based mesofauna filtering",
+    length(ordination_excluded_ids)
+  ),
+  stringsAsFactors = FALSE
+)
+
+if (nrow(ordination_excluded_samples) > 0) {
+  knitr::kable(
+    ordination_excluded_samples,
+    caption = "Samples excluded from Jaccard NMDS and multivariate tests"
+  )
+}
+
+ordination_keep <- ordination_richness > 0
+community_ordination <- community_binary[ordination_keep, , drop = FALSE]
+
+if (nrow(community_ordination) < 3) {
+  stop("Fewer than three non-empty samples remain for NMDS.")
+}
+
+metadata_ordination <- metadata[
+  match(rownames(community_ordination), metadata$Sample),
+  ,
+  drop = FALSE
+]
+metadata_ordination$Group <- droplevels(metadata_ordination$Group)
+
+jaccard <- vegdist(
+  community_ordination,
+  method = "jaccard",
+  binary = TRUE
+)
+
+if (anyNA(as.matrix(jaccard))) {
+  stop("Jaccard distances still contain NA values after removing empty samples.")
+}
+
+set.seed(20260714)
+nmds <- metaMDS(
+  jaccard,
+  k = 2,
+  trymax = 200,
+  trace = 0
+)
+
+# Build the sample-name column before continuing through the base R pipe.
+nmds_scores <- as.data.frame(scores(nmds, display = "sites"))
+nmds_scores$Sample <- rownames(nmds_scores)
+nmds_scores <- nmds_scores |>
+  mutate(
+    Group = metadata_ordination$Group[
+      match(Sample, metadata_ordination$Sample)
+    ],
+    Pair = metadata_ordination$Pair[
+      match(Sample, metadata_ordination$Sample)
+    ],
+    Control = metadata_ordination$Control[
+      match(Sample, metadata_ordination$Sample)
+    ]
+  )
+
+ellipse_scores <- nmds_scores |>
+  filter(!Control) |>
+  group_by(Group) |>
+  filter(n() >= 3) |>
+  ungroup()
+
+metadata_permanova <- metadata_ordination |>
+  filter(!Control)
+
+community_permanova <- community_ordination[
+  metadata_permanova$Sample,
+  ,
+  drop = FALSE
+]
+
+jaccard_permanova <- vegdist(
+  community_permanova,
+  method = "jaccard",
+  binary = TRUE
+)
+
+set.seed(20260714)
+permanova <- adonis2(
+  jaccard_permanova ~ Pair + Technique,
+  data = metadata_permanova,
+  permutations = 999,
+  by = "terms",
+  strata = metadata_permanova$Pair
+)
+permanova_table <- as.data.frame(permanova)
+permanova_table$Term <- rownames(permanova_table)
+permanova_table <- permanova_table |>
+  relocate(Term)
+
+technique_result <- permanova_table |>
+  filter(Term == "Technique")
+
+if (nrow(technique_result) != 1) {
+  stop(
+    "Could not find exactly one 'Technique' row in the PERMANOVA table. Found: ",
+    paste(permanova_table$Term, collapse = ", ")
+  )
+}
+
+format_p <- function(p) {
+  if (length(p) != 1 || is.na(p)) return("= NA")
+  if (p < 0.001) "< 0.001" else paste0("= ", format(round(p, 3), nsmall = 3))
+}
+
+permanova_label <- sprintf(
+  "PERMANOVA: pseudo-F = %.2f, R² = %.3f, p %s",
+  technique_result$F[[1]],
+  technique_result$R2[[1]],
+  format_p(technique_result$`Pr(>F)`[[1]])
+)
+
+knitr::kable(permanova_table, digits = 4, caption = "PERMANOVA results")
+write.csv(ordination_excluded_samples,
+  file.path(primer_tables, "ordination_excluded_empty_samples.csv"), row.names = FALSE)
+write.csv(permanova_table,
+  file.path(primer_tables, "permanova_results.csv"), row.names = FALSE)
+write.csv(nmds_scores,
+  file.path(primer_tables, "nmds_sample_scores.csv"), row.names = FALSE)
+writeLines(capture.output(permanova),
+  file.path(primer_models, "PERMANOVA_complete_output.txt"))
+saveRDS(nmds, file.path(primer_models, "NMDS_fitted_object.rds"))
+```
+
+```{r primer-nmds-plot, fig.height=6.5}
+nmds_plot <- ggplot(nmds_scores, aes(NMDS1, NMDS2, colour = Group)) +
+  stat_ellipse(
+    data = ellipse_scores,
+    aes(fill = Group),
+    geom = "polygon", alpha = 0.10,
+               colour = NA, level = 0.95) +
+  stat_ellipse(
+    data = ellipse_scores,
+    linewidth = 0.8,
+    level = 0.95
+  ) +
+  geom_line(
+    aes(group = Pair),
+    colour = "grey55",
+    alpha = 0.75,
+    linewidth = 0.6
+  ) +
+  geom_point(aes(fill = Group), shape = 21, size = 3.2, colour = "black") +
+  geom_text(aes(label = Sample), vjust = -0.8, size = 3,
+    check_overlap = TRUE, show.legend = FALSE) +
+  scale_colour_manual(
+    values = technique_colours,
+    labels = primer_display_labels
+  ) +
+  scale_fill_manual(
+    values = technique_colours,
+    labels = primer_display_labels
+  ) +
+  coord_equal() +
+  theme_classic() +
+  theme(text = element_text(size = 11)) +
+  labs(
+    title = "Occurrence-based mesofauna assemblage structure",
+    subtitle = permanova_label,
+    caption = sprintf(
+      "Binary Jaccard dissimilarity on presence–absence data; NMDS stress = %.3f",
+      nmds$stress
+    ),
+    colour = "Group", fill = "Group"
+  )
+
+nmds_plot
+save_primer_figure(
+  nmds_plot + labs(title = NULL, subtitle = NULL, caption = NULL) +
+    primer_publication_theme,
+  "Supplementary_Figure_NMDS", 150, 120
+)
+```
+
+### Homogeneity of multivariate dispersion
+
+```{r primer-dispersion-test}
+dispersion <- betadisper(jaccard_permanova, metadata_permanova$Technique)
+set.seed(20260714)
+dispersion_test <- permutest(dispersion, permutations = 999)
+
+dispersion_table <- as.data.frame(dispersion_test$tab)
+dispersion_table$Term <- rownames(dispersion_table)
+dispersion_table <- dispersion_table |>
+  relocate(Term)
+
+knitr::kable(
+  dispersion_table, digits = 4,
+  caption = "Test for homogeneity of multivariate dispersion"
+)
+write.csv(dispersion_table,
+  file.path(primer_tables, "multivariate_dispersion_test.csv"), row.names = FALSE)
+writeLines(capture.output(dispersion_test),
+  file.path(primer_models, "multivariate_dispersion_complete_output.txt"))
+```
+
+## 2.8 Primer-set OTU overlap
+
+The Venn and UpSet diagrams use OTU detections from the nine matched samples
+for each primer after presence--absence conversion and morphology-based
+mesofauna filtering. The Venn diagram gives a compact view of both sets,
+whereas the UpSet diagram shows the exact sizes of shared and primer-specific
+intersections. Raw, unfiltered data are used only for the initial
+primer-performance tables.
+
+```{r primer-primer-venn, fig.height=6.5}
+venn_plot <- ggVennDiagram::ggVennDiagram(
+  filtered_primer_otu_sets,
+  label_alpha = 0,
+  label_size = 3.0,
+  set_size = 3.2,
+  set_color = unname(technique_colours[primer_levels])
+) +
+  scale_fill_gradient(low = "#F7FBFF", high = "#08519C") +
+  labs(
+    title = "Overlap of detected OTUs among primer sets",
+    subtitle = paste(
+      "Presence-absence detections after mesofauna filtering;",
+      "nine matched samples per primer"
+    )
+  ) +
+  theme(legend.position = "right")
+
+venn_plot
+save_primer_figure(
+  venn_plot + labs(title = NULL, subtitle = NULL) +
+    primer_publication_theme + theme(legend.position = "right"),
+  "Figure_filtered_mesofauna_OTU_overlap_Venn", 120, 105
+)
+
+# Rebuild the compact manuscript version without the default set labels so
+# their size and horizontal position can be controlled independently.
+venn_plot_data_paper <- ggVennDiagram::process_data(
+  ggVennDiagram::Venn(filtered_primer_otu_sets)
+)
+
+venn_set_labels_paper <- ggVennDiagram::venn_setlabel(
+  venn_plot_data_paper
+) |>
+  dplyr::mutate(
+    label_name = dplyr::recode(name, BF3BF2 = "BF3/BR2"),
+    Label_colour = unname(technique_colours[name]),
+    X_plot = dplyr::case_when(
+      name == "Degen" ~ X - 0.42,
+      name == "BF3BF2" ~ X - 0.5,
+      TRUE ~ X
+    ),
+    Y_plot = dplyr::case_when(
+      name == "Degen" ~ Y + 0.18,
+      name == "BF3BF2" ~ Y + 0.16,
+      TRUE ~ Y
+    )
+  )
+
+venn_plot_paper <- ggVennDiagram::ggVennDiagram(
+  filtered_primer_otu_sets,
+  label_alpha = 0,
+  label_size = 2.6,
+  set_size = 0,
+  set_color = unname(technique_colours[primer_levels])
+) +
+  scale_fill_gradient(low = "#F7FBFF", high = "#08519C") +
+geom_text(
+  data = venn_set_labels_paper,
+  aes(X_plot, Y_plot, label = label_name),
+  inherit.aes = FALSE,
+  size = 2.1,
+  colour = venn_set_labels_paper$Label_colour
+) +
+  labs(title = NULL, subtitle = NULL) +
+  primer_publication_theme +
+  coord_fixed(clip = "off") +
+  theme(
+    legend.position = "none",
+    text = element_text(size = 8),
+    axis.title = element_blank(),
+    axis.text = element_blank(),
+    axis.ticks = element_blank(),
+    axis.line = element_blank(),
+    panel.border = element_blank(),
+    panel.grid = element_blank(),
+    plot.margin = margin(
+      t = 3,
+      r = 3,
+      b = 3,
+      l = 3,
+      unit = "mm"
+    )
+  )
+
+venn_plot_paper
+
+save_paper_panel_tiff(
+  venn_plot_paper,
+  "figures1B2",
+  width = 2.30,
+  height = 1.95
+)
+```
+
+### Taxonomy represented in each Venn region
+
+The table below lists the filtered mesofauna taxonomy, through species level,
+found exclusively with Degen, with both primers, and exclusively with BF3BF2.
+`Unidentified` is shown at every taxonomic rank for which no assignment is
+available.
+
+```{r primer-venn-taxonomy-list}
+knitr::kable(
+  venn_taxonomy_list,
+  caption = paste(
+    "Taxonomy of OTUs exclusive to Degen, shared by both primers,",
+    "or exclusive to BF3BF2"
+  )
+)
+write.csv(filtered_primer_membership,
+  file.path(primer_tables, "filtered_mesofauna_primer_otu_membership.csv"), row.names = FALSE)
+write.csv(venn_otu_taxonomy,
+  file.path(primer_tables, "filtered_venn_otu_taxonomy.csv"), row.names = FALSE)
+write.csv(venn_taxonomy_list,
+  file.path(primer_tables, "filtered_venn_taxonomy_list.csv"), row.names = FALSE)
+write.csv(venn_species_list,
+  file.path(primer_tables, "filtered_venn_species_list.csv"), row.names = FALSE)
+write.csv(multi_otu_species_incidence,
+  file.path(primer_tables, "multi_OTU_species_incidence_by_primer.csv"), row.names = FALSE)
+
+paper_venn_species_table <- venn_species_list |>
+  transmute(
+    Venn_region = as.character(Venn_group),
+    Mesofauna_group = Morphology_group,
+    Species = species, OTU_count, OTU_IDs
+  )
+save_primer_table(
+  paper_venn_species_table, "Supplementary_Table_species_by_Venn_region",
+  "Species-level assignments of filtered mesofauna OTUs by Venn region."
+)
+save_primer_table(
+  multi_otu_species_incidence,
+  "Supplementary_Table_multi_OTU_species_incidence_by_primer",
+  "Primer-specific incidence of OTUs for species represented by multiple OTUs."
+)
+```
+
+```{r primer-primer-upset, fig.height=6.5}
+# ComplexUpset 1.3.3 can pass a numeric tick length to ggplot2 >= 4.0,
+# whereas current ggplot2 requires an explicit grid unit. Supplying the unit
+# both to the component themes and to the assembled patchwork keeps this plot
+# compatible with both older and newer ggplot2 versions.
+upset_compatible_theme <- theme(
+  axis.ticks.length = grid::unit(2.75, "pt")
+)
+
+upset_plot <- ComplexUpset::upset(
+  filtered_primer_membership,
+  intersect = primer_levels,
+  name = "Primer set",
+  themes = list(default = upset_compatible_theme)
+) +
+  labs(
+    title = "Exact OTU intersections among primer sets",
+    subtitle = paste(
+      "Presence-absence detections after mesofauna filtering;",
+      "nine matched samples per primer"
+    )
+  )
+
+upset_main_figure <- upset_plot & upset_compatible_theme
+upset_main_figure
+save_primer_figure(
+  upset_main_figure,
+  "Supplementary_Figure_filtered_mesofauna_OTU_overlap_UpSet", 180, 120
+)
+```
+
+## 2.9 Reproducibility
+
+```{r primer-session-info}
+sessionInfo()
+```
+
+# 3. Assembly of supplementary material
+
+This section does not alter any analysis. It collects the publication-relevant
+tables and figures already produced above into two submission-ready folders.
+The original files remain in their experiment-specific folders.
+
+v6 (resubmission): the Falcon-versus-Core component was removed from the
+manuscript. Supplementary items are therefore renumbered from S1. Figure S1
+(glycerol-assisted separation: protocol steps and photographs) was prepared
+outside R, so the figures produced here start at Figure S2:
+
+| v6 item | v5 item | Content |
+|---------|---------|---------|
+| Figure S1 | - | Glycerol protocol steps and photographs (not produced by this script) |
+| Figure S2 | Figure S4 | Glycerol-Classic diversity |
+| Figure S3 | Figure S5 | Glycerol-Classic NMDS |
+| Figure S4 | Figure S6 | Glycerol-Classic abundance-recovery association |
+| Figure S5 | Figure S7 | Glycerol-Classic processing capacity |
+| Figure S6 | Figure S8 | Primer Hill diversity and completeness |
+| Figure S7 | Figure S9 | Primer NMDS |
+| Figure S8 | Figure S10 | Primer family and genus composition |
+| Figure S9 | Figure S11 | Primer morphology-group occurrences |
+| Tables S1a-h | Tables S5a-h | Glycerol-Classic univariate models |
+| Tables S2a-b | Tables S6a-b | Glycerol-Classic PERMANOVA and dispersion |
+| Tables S3a-b | Tables S7a-b | Glycerol-Classic taxon recovery |
+| Tables S4a-c | Tables S8a-c | Primer filtering |
+| Tables S5a-b | Tables S9a-b | Primer OTU richness |
+| Tables S6a-b | Tables S10a-b | Primer Venn taxonomy |
+| Tables S7a-b | Tables S11a-b | Primer Hill diversity |
+| Tables S8a-b | Tables S12a-b | Primer PERMANOVA and dispersion |
+
+```{r assemble-supplementary-material}
+results_root <- "results"
+supplementary_tables <- file.path(results_root, "supplementary tables")
+supplementary_figures <- file.path(results_root, "supplementary figures")
+dir.create(supplementary_tables, recursive = TRUE, showWarnings = FALSE)
+dir.create(supplementary_figures, recursive = TRUE, showWarnings = FALSE)
+
+# Copy a named source file only when it exists. Existing supplementary copies
+# are replaced so that rerunning the complete script always refreshes them.
+copy_supplementary_file <- function(source, destination_folder, destination_name) {
+  if (!file.exists(source)) {
+    warning("Supplementary source file was not found: ", source)
+    return(FALSE)
+  }
+  file.copy(
+    from = source,
+    to = file.path(destination_folder, destination_name),
+    overwrite = TRUE
+  )
+}
+
+gc_figures <- file.path(results_root, "Glycerol_vs_Classic", "figures")
+gc_tables <- file.path(results_root, "Glycerol_vs_Classic", "tables")
+gc_models <- file.path(results_root, "Glycerol_vs_Classic", "models")
+primer_figures_source <- file.path(results_root, "Primer_comparison", "figures")
+primer_tables_source <- file.path(results_root, "Primer_comparison", "tables")
+
+# Related panels are assembled here at the final supplementary-page width.
+# The original individual plots remain available in their experiment-specific
+# folders, but the supplementary folder receives one composite file per figure.
+supplementary_composite_theme <- theme(
+  text = element_text(size = 8),
+  axis.title = element_text(size = 8),
+  axis.text = element_text(size = 7),
+  strip.text = element_text(size = 8, face = "bold"),
+  legend.title = element_text(size = 7),
+  legend.text = element_text(size = 7),
+  plot.tag = element_text(size = 11, face = "bold")
+)
+
+save_supplementary_composite <- function(
+    plot, filename, width_cm = 17.5, height_cm = 15) {
+  output_stem <- file.path(supplementary_figures, filename)
+  ggsave(
+    paste0(output_stem, ".pdf"), plot,
+    width = width_cm, height = height_cm, units = "cm",
+    device = cairo_pdf, bg = "white", limitsize = FALSE
+  )
+  ggsave(
+    paste0(output_stem, ".tiff"), plot,
+    width = width_cm, height = height_cm, units = "cm",
+    device = "tiff", dpi = 600, compression = "lzw",
+    bg = "white", limitsize = FALSE
+  )
+  invisible(output_stem)
+}
+
+figure_manifest <- list()
+register_composite <- function(filename, source_objects) {
+  for (extension in c("pdf", "tiff")) {
+    figure_manifest[[length(figure_manifest) + 1]] <<- data.frame(
+      Supplementary_item = filename,
+      Format = extension,
+      Source_file = paste(source_objects, collapse = "; "),
+      Destination_file = file.path(
+        supplementary_figures, paste0(filename, ".", extension)
+      )
+    )
+  }
+}
+
+# S2: equal 2 x 2 grid; the unused fourth position remains blank so that all
+# three displayed panels have exactly the same dimensions.
+figure_S2 <- patchwork::wrap_plots(
+  gc_p_richness, gc_p_shannon,
+  gc_p_simpson, patchwork::plot_spacer(),
+  ncol = 2, nrow = 2,
+  widths = c(1, 1), heights = c(1, 1), guides = "collect"
+) +
+  patchwork::plot_annotation(tag_levels = "A") &
+  supplementary_composite_theme &
+  theme(legend.position = "bottom")
+save_supplementary_composite(
+  figure_S2, "Figure_S2_Glycerol_Classic_diversity",
+  width_cm = 17.5, height_cm = 15.0
+)
+register_composite(
+  "Figure_S2_Glycerol_Classic_diversity",
+  c("gc_p_richness", "gc_p_shannon", "gc_p_simpson")
+)
+
+# S5: operational processing-capacity projections with morphological sorting
+# retained. The two panels reproduce the monthly and cumulative summaries.
+figure_S5 <- patchwork::wrap_plots(
+  gc_effort_monthly_plot, gc_effort_cumulative_plot,
+  ncol = 2, widths = c(1, 1), guides = "collect"
+) +
+  patchwork::plot_annotation(tag_levels = "A") &
+  supplementary_composite_theme &
+  theme(legend.position = "bottom")
+save_supplementary_composite(
+  figure_S5, "Figure_S5_Glycerol_Classic_processing_capacity",
+  width_cm = 17.5, height_cm = 9.5
+)
+register_composite(
+  "Figure_S5_Glycerol_Classic_processing_capacity",
+  c("gc_effort_monthly_plot", "gc_effort_cumulative_plot")
+)
+
+# S6: retain sufficient height for the faceted Hill-number curves.
+figure_S6 <- patchwork::wrap_plots(
+  inext_coverage_plot, inext_completeness_plot,
+  ncol = 1, guides = "collect", heights = c(1.35, 1)
+) +
+  patchwork::plot_annotation(tag_levels = "A") &
+  supplementary_composite_theme &
+  theme(legend.position = "bottom")
+save_supplementary_composite(
+  figure_S6, "Figure_S6_Primer_Hill_diversity_and_completeness",
+  width_cm = 17.5, height_cm = 19.0
+)
+register_composite(
+  "Figure_S6_Primer_Hill_diversity_and_completeness",
+  c("inext_coverage_plot", "inext_completeness_plot")
+)
+
+# S8: family and genus profiles are stacked so their labels remain legible.
+figure_S8 <- patchwork::wrap_plots(
+  family_plot, genus_plot, ncol = 1, heights = c(1, 1)
+) +
+  patchwork::plot_annotation(tag_levels = "A") &
+  supplementary_composite_theme
+save_supplementary_composite(
+  figure_S8, "Figure_S8_Primer_family_and_genus_composition",
+  width_cm = 17.5, height_cm = 21.0
+)
+register_composite(
+  "Figure_S8_Primer_family_and_genus_composition",
+  c("family_plot", "genus_plot")
+)
+
+# Figures containing only one plot are copied in their existing formats.
+supplementary_figure_map <- c(
+  "Figure_S3_Glycerol_Classic_NMDS" = file.path(gc_figures, "Glycerol_Classic_NMDS"),
+  "Figure_S4_Glycerol_Classic_abundance_recovery_association" = file.path(gc_figures, "Supplementary_Glycerol_Classic_abundance_dependent_recovery"),
+  "Figure_S7_Primer_NMDS" = file.path(primer_figures_source, "Supplementary_Figure_NMDS"),
+  "Figure_S9_Primer_morphology_group_occurrences" = file.path(primer_figures_source, "Supplementary_Figure_absolute_mesofauna_groups")
+)
+
+for (destination_stem in names(supplementary_figure_map)) {
+  source_stem <- supplementary_figure_map[[destination_stem]]
+  for (extension in c("pdf", "svg", "tiff")) {
+    source_file <- paste0(source_stem, ".", extension)
+    if (file.exists(source_file)) {
+      destination_name <- paste0(destination_stem, ".", extension)
+      copy_supplementary_file(
+        source_file, supplementary_figures, destination_name
+      )
+      figure_manifest[[length(figure_manifest) + 1]] <- data.frame(
+        Supplementary_item = destination_stem,
+        Format = extension,
+        Source_file = source_file,
+        Destination_file = file.path(supplementary_figures, destination_name)
+      )
+    }
+  }
+}
+
+# Model diagnostics remain archived in each analysis-specific models folder,
+# but they are not included as supplementary figures in the manuscript.
+
+# Tables are retained as CSV files so they can be imported into Word and
+# reformatted without changing the underlying numerical results.
+supplementary_table_map <- c(
+  "Table_S1a_Glycerol_Classic_model_summary.csv" = file.path(gc_tables, "Glycerol_Classic_model_summary.csv"),
+  "Table_S1b_Glycerol_Classic_abundance_estimated_means.csv" = file.path(gc_tables, "Glycerol_Classic_abundance_estimated_means.csv"),
+  "Table_S1c_Glycerol_Classic_abundance_contrast.csv" = file.path(gc_tables, "Glycerol_Classic_abundance_model_contrast.csv"),
+  "Table_S1d_Glycerol_Classic_richness_estimated_means.csv" = file.path(gc_tables, "Glycerol_Classic_richness_estimated_means.csv"),
+  "Table_S1e_Glycerol_Classic_richness_contrast.csv" = file.path(gc_tables, "Glycerol_Classic_richness_model_contrast.csv"),
+  "Table_S1f_Glycerol_Classic_Shannon_estimated_means.csv" = file.path(gc_tables, "Glycerol_Classic_Shannon_estimated_means.csv"),
+  "Table_S1g_Glycerol_Classic_Shannon_contrast.csv" = file.path(gc_tables, "Glycerol_Classic_Shannon_model_contrast.csv"),
+  "Table_S1h_Glycerol_Classic_Simpson_Wilcoxon.csv" = file.path(gc_tables, "Glycerol_Classic_Simpson_Wilcoxon_test.csv"),
+  "Table_S2a_Glycerol_Classic_PERMANOVA.csv" = file.path(gc_tables, "Glycerol_Classic_PERMANOVA.csv"),
+  "Table_S2b_Glycerol_Classic_dispersion.csv" = file.path(gc_tables, "Glycerol_Classic_beta_dispersion.csv"),
+  "Table_S3a_Glycerol_Classic_taxon_recovery.csv" = file.path(gc_tables, "Glycerol_Classic_recovery_panel_summary.csv"),
+  "Table_S3b_Glycerol_Classic_recovery_associations.csv" = file.path(gc_tables, "Glycerol_Classic_abundance_recovery_Spearman.csv"),
+  "Table_S4a_Primer_filter_summary.csv" = file.path(primer_tables_source, "mesofauna_filter_summary.csv"),
+  "Table_S4b_Primer_filter_audit.csv" = file.path(primer_tables_source, "morphology_filter_Arachnida_unidentified_and_Diptera_audit.csv"),
+  "Table_S4c_Primer_retained_OTUs.csv" = file.path(primer_tables_source, "mesofauna_taxonomy_whitelist_matches.csv"),
+  "Table_S5a_Primer_OTU_richness_summary.csv" = file.path(primer_tables_source, "otu_richness_summary.csv"),
+  "Table_S5b_Primer_OTU_richness_Wilcoxon.csv" = file.path(primer_tables_source, "paired_wilcoxon_richness_result.csv"),
+  "Table_S6a_Primer_Venn_OTU_taxonomy.csv" = file.path(primer_tables_source, "filtered_venn_otu_taxonomy.csv"),
+  "Table_S6b_Primer_Venn_taxonomy_list.csv" = file.path(primer_tables_source, "filtered_venn_taxonomy_list.csv"),
+  "Table_S7a_Primer_observed_Hill_diversity_coverage.csv" = file.path(primer_tables_source, "Table_Hill_observed_diversity_and_coverage.csv"),
+  "Table_S7b_Primer_common_coverage_Hill_diversity.csv" = file.path(primer_tables_source, "Table_optional_Hill_common_coverage.csv"),
+  "Table_S8a_Primer_PERMANOVA.csv" = file.path(primer_tables_source, "permanova_results.csv"),
+  "Table_S8b_Primer_dispersion.csv" = file.path(primer_tables_source, "multivariate_dispersion_test.csv")
+)
+
+table_manifest <- list()
+for (destination_name in names(supplementary_table_map)) {
+  source_file <- supplementary_table_map[[destination_name]]
+  if (file.exists(source_file)) {
+    copy_supplementary_file(
+      source_file, supplementary_tables, destination_name
+    )
+    table_manifest[[length(table_manifest) + 1]] <- data.frame(
+      Supplementary_item = sub("\\.csv$", "", destination_name),
+      Format = "csv",
+      Source_file = source_file,
+      Destination_file = file.path(supplementary_tables, destination_name)
+    )
+  } else {
+    warning("Supplementary source file was not found: ", source_file)
+  }
+}
+
+figure_manifest <- dplyr::bind_rows(figure_manifest)
+table_manifest <- dplyr::bind_rows(table_manifest)
+
+write.csv(
+  figure_manifest,
+  file.path(supplementary_figures, "Supplementary_figure_manifest.csv"),
+  row.names = FALSE
+)
+write.csv(
+  table_manifest,
+  file.path(supplementary_tables, "Supplementary_table_manifest.csv"),
+  row.names = FALSE
+)
+
+knitr::kable(
+  table_manifest[, c("Supplementary_item", "Format")],
+  caption = "Supplementary tables collected for manuscript preparation"
+)
+knitr::kable(
+  figure_manifest[, c("Supplementary_item", "Format")],
+  caption = "Supplementary figures collected for manuscript preparation"
+)
+```
+
+# 4. Reproducibility information
+
+```{r}
+sessionInfo()
+
+folder_path <- "Reproducibility information/"
+  if (!dir.exists(folder_path)) {
+    dir.create(folder_path, recursive = TRUE)
+    cat("Folder created successfully!\n")
+  } else {
+    cat("Folder already exists!\n")
+  }
+
+session_info_file <- file.path(
+  folder_path,
+  "sessionInfo.txt"
+)
+
+writeLines(
+  capture.output(sessionInfo()),
+  con = session_info_file
+)
+
+message("Session information saved to: ", session_info_file)
+```

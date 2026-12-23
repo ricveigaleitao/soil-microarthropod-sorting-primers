@@ -1,0 +1,21 @@
+# R and RStudio
+.Rhistory
+.RData
+.Rproj.user/
+*_cache/
+*.knit.md
+
+# Logs from test renders
+render_log.txt
+
+# System files
+desktop.ini
+Thumbs.db
+.DS_Store
+.Rproj.user
+.httr-oauth
+.quarto
+
+# Outputs recreated by running the script
+results/
+figures/

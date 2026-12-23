@@ -1,0 +1,42 @@
+cff-version: 1.2.0
+message: "If you use this code or these data, please cite them as below. Code is released under the MIT licence; data files (.txt, .tsv, .xlsx) are released under CC BY 4.0."
+type: software
+title: "R code and data for: Faster sorting, broader detection? Glycerol-assisted clean-up and COI primer choice for soil microarthropods"
+doi: 10.5281/zenodo.25244895
+version: 1.0.0
+license: MIT
+keywords:
+  - soil microarthropods
+  - glycerol-assisted clean-up
+  - morphological sorting
+  - DNA metabarcoding
+  - primer bias
+authors:
+  - family-names: "Leitão"
+    given-names: "Ricardo"
+    affiliation: "Centre for Functional Ecology, Associate Laboratory TERRA, Department of Life Sciences, University of Coimbra, Coimbra, Portugal"
+    orcid: "https://orcid.org/0000-0002-0438-6700"
+  - family-names: "Reis"
+    given-names: "Filipa"
+    affiliation: "Centre for Functional Ecology, Associate Laboratory TERRA, Department of Life Sciences, University of Coimbra, Coimbra, Portugal"
+    orcid: "https://orcid.org/0000-0001-6297-8862"
+  - family-names: "Fraga Dornellas"
+    given-names: "Luísa"
+    affiliation: "Centre for Functional Ecology, Associate Laboratory TERRA, Department of Life Sciences, University of Coimbra, Coimbra, Portugal"
+    orcid: "https://orcid.org/0000-0003-3153-4593"
+  - family-names: "Fonseca"
+    given-names: "Diogo"
+    affiliation: "Centre for Functional Ecology, Associate Laboratory TERRA, Department of Life Sciences, University of Coimbra, Coimbra, Portugal"
+    orcid: "https://orcid.org/0009-0003-2564-7572"
+  - family-names: "Martins da Silva"
+    given-names: "Pedro"
+    affiliation: "Centre for Functional Ecology, Associate Laboratory TERRA, Department of Life Sciences, University of Coimbra, Coimbra, Portugal"
+    orcid: "https://orcid.org/0000-0002-5930-264X"
+  - family-names: "Sousa"
+    given-names: "José Paulo"
+    affiliation: "Centre for Functional Ecology, Associate Laboratory TERRA, Department of Life Sciences, University of Coimbra, Coimbra, Portugal"
+    orcid: "https://orcid.org/0000-0001-8045-4296"
+  - family-names: "Cunha"
+    given-names: "Luís"
+    affiliation: "Centre for Functional Ecology, Associate Laboratory TERRA, Department of Life Sciences, University of Coimbra, Coimbra, Portugal"
+    orcid: "https://orcid.org/0000-0002-5870-2537"
